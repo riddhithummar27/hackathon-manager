@@ -23,12 +23,7 @@ const MODE_META = {
   signup: {
     eyebrow: 'CREATE ACCOUNT',
     title: 'Start your workspace',
-    subtitle: 'Set up your private Hackbase account in seconds.',
-  },
-  magic: {
-    eyebrow: 'PASSWORDLESS',
-    title: 'Continue with magic link',
-    subtitle: 'We will email you a one-click sign-in link.',
+    subtitle: 'Create your account and enter your workspace right away.',
   },
   forgot: {
     eyebrow: 'ACCOUNT RECOVERY',
@@ -127,24 +122,6 @@ export default function AuthPage({ initialMode = 'signin', onModeRoute, onRecove
       return;
     }
 
-    if (mode === 'magic') {
-      setLoading(true);
-      const { error: otpErr } = await supabase.auth.signInWithOtp({
-        email: trimmedEmail,
-        options: { emailRedirectTo: window.location.origin },
-      });
-      setLoading(false);
-      if (otpErr) {
-        setError(otpErr.message);
-        return;
-      }
-      setNotice({
-        title: 'Check your inbox',
-        message: `We sent a sign-in link to ${trimmedEmail}.`,
-      });
-      return;
-    }
-
     if (mode === 'forgot') {
       setLoading(true);
       const { error: resetErr } = await supabase.auth.resetPasswordForEmail(trimmedEmail, {
@@ -177,7 +154,6 @@ export default function AuthPage({ initialMode = 'signin', onModeRoute, onRecove
         email: trimmedEmail,
         password,
         options: {
-          emailRedirectTo: window.location.origin,
           data: fullName.trim() ? { full_name: fullName.trim() } : undefined,
         },
       });
@@ -187,10 +163,9 @@ export default function AuthPage({ initialMode = 'signin', onModeRoute, onRecove
         return;
       }
       if (!data.session) {
-        setNotice({
-          title: 'Confirm your email',
-          message: `We sent a verification link to ${trimmedEmail}. Click it to activate your workspace.`,
-        });
+        setError(
+          'Account created, but email confirmation is still enabled in Supabase. Turn off "Confirm email" under Authentication → Providers → Email to sign in immediately without verification mail.'
+        );
       }
       return;
     }
@@ -202,7 +177,13 @@ export default function AuthPage({ initialMode = 'signin', onModeRoute, onRecove
     });
     setLoading(false);
     if (signInErr) {
-      setError(signInErr.message);
+      if (signInErr.message.toLowerCase().includes('email not confirmed')) {
+        setError(
+          'Email confirmation is enabled in your Supabase project. Turn off "Confirm email" under Authentication → Providers → Email to log in directly with email and password.'
+        );
+      } else {
+        setError(signInErr.message);
+      }
     }
   }
 
@@ -256,7 +237,7 @@ export default function AuthPage({ initialMode = 'signin', onModeRoute, onRecove
                 </span>
                 <div>
                   <b>Flexible sign-in</b>
-                  <small>Use Google, email & password, or a magic link.</small>
+                  <small>Sign in directly with email & password or Google.</small>
                 </div>
               </li>
             </ul>
@@ -280,7 +261,7 @@ export default function AuthPage({ initialMode = 'signin', onModeRoute, onRecove
           <h1>{meta.title}</h1>
           <p className="auth-copy">{meta.subtitle}</p>
 
-          {(mode === 'signin' || mode === 'signup' || mode === 'magic') && (
+          {(mode === 'signin' || mode === 'signup') && (
             <div className="auth-tabs" role="tablist" aria-label="Authentication method">
               <button
                 type="button"
@@ -299,15 +280,6 @@ export default function AuthPage({ initialMode = 'signin', onModeRoute, onRecove
                 onClick={() => switchMode('signup')}
               >
                 Create account
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={mode === 'magic'}
-                className={`auth-tab ${mode === 'magic' ? 'active' : ''}`}
-                onClick={() => switchMode('magic')}
-              >
-                Magic link
               </button>
             </div>
           )}
@@ -329,7 +301,7 @@ export default function AuthPage({ initialMode = 'signin', onModeRoute, onRecove
             </div>
           ) : (
             <>
-              {(mode === 'signin' || mode === 'signup' || mode === 'magic') && (
+              {(mode === 'signin' || mode === 'signup') && (
                 <>
                   <button
                     type="button"
@@ -445,11 +417,9 @@ export default function AuthPage({ initialMode = 'signin', onModeRoute, onRecove
                     ? 'Sign in'
                     : mode === 'signup'
                       ? 'Create account'
-                      : mode === 'magic'
-                        ? 'Send magic link'
-                        : mode === 'forgot'
-                          ? 'Send reset link'
-                          : 'Update password'}
+                      : mode === 'forgot'
+                        ? 'Send reset link'
+                        : 'Update password'}
                 <ArrowRight size={16} />
               </button>
 

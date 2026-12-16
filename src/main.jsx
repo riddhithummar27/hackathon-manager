@@ -44,7 +44,6 @@ function getAuthModeFromLocation() {
   const modeParam = params.get('mode');
   if (modeParam === 'recovery') return 'recovery';
   if (path === '/signup' || modeParam === 'signup') return 'signup';
-  if (modeParam === 'magic') return 'magic';
   if (modeParam === 'forgot') return 'forgot';
   return 'signin';
 }

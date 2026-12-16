@@ -24,7 +24,7 @@
 .auth-card-mobile-brand .brand-mark{margin-bottom:0}
 .auth-shell .auth-card h1{font-size:24px;margin:8px 0 6px}
 .auth-shell .auth-copy{margin:0 0 18px}
-.auth-tabs{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;background:#f4f4f0;padding:4px;border-radius:8px;margin-bottom:18px}
+.auth-tabs{display:grid;grid-template-columns:repeat(2,1fr);gap:4px;background:#f4f4f0;padding:4px;border-radius:8px;margin-bottom:18px}
 .auth-tab{height:31px;border:0;border-radius:6px;background:transparent;color:#70726b;font-size:10px;font-weight:600;transition:background .15s,color .15s}
 .auth-tab.active{background:#fff;color:#272823;box-shadow:0 1px 3px #1c1d1712}
 .auth-card form{display:grid;gap:12px}
