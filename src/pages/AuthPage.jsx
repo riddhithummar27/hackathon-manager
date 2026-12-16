@@ -163,9 +163,13 @@ export default function AuthPage({ initialMode = 'signin', onModeRoute, onRecove
         return;
       }
       if (!data.session) {
-        setError(
-          'Account created, but email confirmation is still enabled in Supabase. Turn off "Confirm email" under Authentication → Providers → Email to sign in immediately without verification mail.'
-        );
+        if (data.user?.identities?.length === 0) {
+          setError('An account with this email already exists. Please switch to Sign in.');
+        } else {
+          setError(
+            'Account created, but email confirmation is still enabled in Supabase. Turn off "Confirm email" under Authentication → Providers → Email to sign in immediately without verification mail.'
+          );
+        }
       }
       return;
     }
