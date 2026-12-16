@@ -1,47 +1,31 @@
-# Hackbase
+# Hackathon Manager
 
-A small workspace for tracking hackathons, team details, project notes, and presentation links.
+A small workspace for hackathons, teams, notes, and presentation links. It uses Supabase email magic-link authentication and stores records in Supabase with row-level security. The app does not load sample records or offer local-only sign-in.
 
-## Run locally
+## Start locally
 
 ```sh
 npm install
+cp .env.example .env.local
+# Add your Supabase URL and publishable key to .env.local
 npm run dev
 ```
 
-Without Supabase credentials, the app opens in local mode. It saves hackathon notes in this browser's local storage and uses sample content so you can explore the interface. Local mode does not sync between devices or team members.
+On PowerShell, copy `.env.example` to `.env.local` with `Copy-Item .env.example .env.local`.
 
-## Enable email sign-in and cloud sync
+## Supabase setup
 
-1. Create a Supabase project and enable **Authentication → Providers → Email** with email OTP / magic links.
-2. In the Supabase SQL editor, run:
+1. Restore the Supabase project if it is paused.
+2. Copy its Project URL and publishable key from **Project Settings → API Keys** into `.env.local`:
 
-```sql
-create table public.hackathons (
-  id text primary key,
-  user_id uuid not null references auth.users(id) on delete cascade,
-  name text not null,
-  status text not null default 'Planning',
-  date date,
-  location text default '',
-  team text default '',
-  idea text default '',
-  notes text default '',
-  links jsonb not null default '[]'::jsonb,
-  color text default 'lavender'
-);
-alter table public.hackathons enable row level security;
-create policy "Users can read their hackathons" on public.hackathons for select using (auth.uid() = user_id);
-create policy "Users can create their hackathons" on public.hackathons for insert with check (auth.uid() = user_id);
-create policy "Users can update their hackathons" on public.hackathons for update using (auth.uid() = user_id) with check (auth.uid() = user_id);
-create policy "Users can delete their hackathons" on public.hackathons for delete using (auth.uid() = user_id);
-```
+   ```env
+   VITE_SUPABASE_URL=https://your-project-ref.supabase.co
+   VITE_SUPABASE_PUBLISHABLE_KEY=sb_publishable_...
+   ```
 
-3. Copy `.env.example` to `.env.local` and add the Supabase project URL and anon key.
-4. Add the same values as `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` in Vercel project settings.
+   The legacy anon key can be used as `VITE_SUPABASE_ANON_KEY` if needed. Never use a service role or secret key in the browser.
+3. Run [`supabase/schema.sql`](supabase/schema.sql) in the Supabase SQL Editor. It creates the hackathons table, grants the signed-in role access, and applies owner-only row-level security policies.
+4. In **Authentication → URL Configuration**, add the local Vite URL (`http://localhost:5173`) and your deployed Vercel URL to the allowed redirect URLs.
+5. Add the same `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` values in the Vercel project's environment variables, then redeploy.
 
-The anon key is designed to be public in a browser app; never put a Supabase service role key in frontend code. Presentation links can be Google Drive / Slides share links. Set sharing in Drive so your intended collaborators can open them.
-
-## Deploy
-
-Import this repository in Vercel, set the environment variables above, and deploy with the default Vite settings.
+The email sign-in form sends a Supabase magic link. Users only see and modify rows whose `user_id` matches their authenticated account. Team members and links are saved within each hackathon record.
