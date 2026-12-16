@@ -127,7 +127,12 @@ function App() {
     const hasAuthCallback =
       window.location.hash.includes('access_token') ||
       window.location.search.includes('code=');
-    if (hasAuthCallback) return;
+    if (hasAuthCallback) {
+      if (session && !recoveryMode) {
+        window.history.replaceState({}, '', '/');
+      }
+      return;
+    }
 
     if (!session || recoveryMode) {
       if (!isAuthPath(window.location.pathname)) {
@@ -179,6 +184,7 @@ function App() {
   );
   const userLabel =
     session?.user?.user_metadata?.full_name?.trim() ||
+    session?.user?.user_metadata?.name?.trim() ||
     session?.user?.email?.split('@')[0] ||
     'there';
   const today = new Date();

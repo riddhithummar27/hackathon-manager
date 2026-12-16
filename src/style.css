@@ -43,3 +43,8 @@
 .sent-box{text-align:center}
 @media(max-width:860px){.auth-shell{grid-template-columns:1fr;max-width:430px}.auth-aside{display:none}.auth-card-mobile-brand{display:flex}.auth-shell .auth-card{padding:30px 26px}}
 @media(max-width:450px){.auth-shell .auth-card{padding:24px 20px}.auth-tab{font-size:9px}}
+.oauth-btn{height:39px;width:100%;border:1px solid #e5e5df;border-radius:7px;background:#fff;color:#2c2d27;font-size:11px;font-weight:600;display:inline-flex;align-items:center;justify-content:center;gap:9px;transition:background .15s,border-color .15s}
+.oauth-btn:hover{background:#fafaf7;border-color:#d5d4cc}
+.oauth-btn:disabled{opacity:.6;cursor:not-allowed}
+.auth-divider{display:flex;align-items:center;gap:10px;margin:14px 0;color:#a0a19a;font-size:10px}
+.auth-divider::before,.auth-divider::after{content:'';flex:1;height:1px;background:#efefea}
