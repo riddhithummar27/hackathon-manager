@@ -1,31 +1,22 @@
-# Hackathon Manager
+# Hackbase
 
-A small workspace for hackathons, teams, notes, and presentation links. It uses Supabase email magic-link authentication and stores records in Supabase with row-level security. The app does not load sample records or offer local-only sign-in.
+Hackathon workspaces with freeform notes, custom folders, private file storage, and email collaboration. Dates are not part of a workspace. Upload documents, presentations, text files, photos, and other files into folders; the private bucket supports files up to 50 MB.
 
-## Start locally
+## Run locally
 
-```sh
+```powershell
 npm install
-cp .env.example .env.local
-# Add your Supabase URL and publishable key to .env.local
-npm run dev
+npm run dev -- --host 127.0.0.1 --port 4175
 ```
 
-On PowerShell, copy `.env.example` to `.env.local` with `Copy-Item .env.example .env.local`.
+Open [http://localhost:4175](http://localhost:4175). Supabase settings are in the ignored `.env.local`; `.env.example` is only a template.
 
-## Supabase setup
+## Supabase
 
-1. Restore the Supabase project if it is paused.
-2. Copy its Project URL and publishable key from **Project Settings → API Keys** into `.env.local`:
+- Email/password sign-in and account recovery use Supabase Auth.
+- Workspace rows, folders, and collaborator roles are stored in Postgres with row-level security.
+- Files live in the private `hackathon-files` bucket. File access follows workspace membership.
+- Inviting a collaborator stores their email and sends a Supabase sign-in link to that address. Editors can edit notes and upload files; viewers can open and download files.
+- Owners can revoke collaborator access from the Team panel.
 
-   ```env
-   VITE_SUPABASE_URL=https://your-project-ref.supabase.co
-   VITE_SUPABASE_PUBLISHABLE_KEY=sb_publishable_...
-   ```
-
-   The legacy anon key can be used as `VITE_SUPABASE_ANON_KEY` if needed. Never use a service role or secret key in the browser.
-3. Run [`supabase/schema.sql`](supabase/schema.sql) in the Supabase SQL Editor. It creates the hackathons table, grants the signed-in role access, and applies owner-only row-level security policies.
-4. In **Authentication → URL Configuration**, add the local Vite URL (`http://localhost:5173`) and your deployed Vercel URL to the allowed redirect URLs.
-5. Add the same `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` values in the Vercel project's environment variables, then redeploy.
-
-The email sign-in form sends a Supabase magic link. Users only see and modify rows whose `user_id` matches their authenticated account. Team members and links are saved within each hackathon record.
+The database schema and policies are kept in [`supabase/schema.sql`](supabase/schema.sql). Never put a service-role or secret key in the client environment.
