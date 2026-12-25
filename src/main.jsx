@@ -61,8 +61,17 @@ function App() {
     if (!authReady || !supabase) return;
     const path = window.location.pathname.toLowerCase();
     const isAuth = path === '/auth' || path === '/login' || path === '/signup';
-    if (session && !recoveryMode && isAuth) window.history.replaceState({}, '', '/');
-    else if ((!session || recoveryMode) && !isAuth) window.history.replaceState({}, '', '/auth');
+    const hasAuthCallback =
+      window.location.hash.includes('access_token') ||
+      window.location.search.includes('code=') ||
+      window.location.search.includes('error=') ||
+      window.location.hash.includes('error=');
+
+    if (session && !recoveryMode && (isAuth || hasAuthCallback)) {
+      window.history.replaceState({}, '', '/');
+    } else if ((!session || recoveryMode) && !isAuth && !hasAuthCallback) {
+      window.history.replaceState({}, '', '/auth');
+    }
   }, [authReady, session, recoveryMode]);
 
   useEffect(() => {
@@ -177,12 +186,16 @@ function App() {
   if (!supabase) return <main className="simple-auth"><h1>Supabase setup needed</h1><p>Add your project URL and publishable key to <code>.env.local</code>, then restart the app.</p></main>;
   if (!session || recoveryMode) return <AuthPage initialMode={recoveryMode ? 'recovery' : 'signin'} onRecoveryDone={() => setRecoveryMode(false)} />;
 
-  const userName = session.user.user_metadata?.full_name || session.user.email;
+  const userName =
+    session.user.user_metadata?.full_name ||
+    session.user.user_metadata?.name ||
+    session.user.user_metadata?.user_name ||
+    session.user.email;
   return (
     <main className="simple-app">
       <header className="simple-topbar">
         <a className="simple-brand" href="/" aria-label="Hackbase home"><span className="brand-icon">H</span><span>hackbase</span></a>
-        <div className="top-actions"><span className="user-email">{session.user.email}</span><button className="quiet-button" onClick={() => supabase.auth.signOut()}><LogOut size={16} /> Sign out</button></div>
+        <div className="top-actions"><span className="user-email">{session.user.email || userName}</span><button className="quiet-button" onClick={() => supabase.auth.signOut()}><LogOut size={16} /> Sign out</button></div>
       </header>
 
       <div className="simple-layout">
