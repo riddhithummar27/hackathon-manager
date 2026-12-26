@@ -1,4 +1,4 @@
--- Hackathon Manager: date-free workspaces, folders, private files, and email collaboration.
+-- Hackathon Manager: workspaces, folders, private files, role-based collaboration, and activity log.
 create table if not exists public.hackathons (
   id text primary key,
   user_id uuid not null references auth.users(id) on delete cascade,
@@ -11,13 +11,28 @@ create table if not exists public.hackathons (
   notes text not null default '',
   links jsonb not null default '[]'::jsonb,
   color text not null default 'lavender',
-  created_at timestamptz not null default now()
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
 );
 
--- The initial app schema included these fields. The new workspace has no date column
--- and keeps membership in its own policy-protected table.
+alter table public.hackathons add column if not exists updated_at timestamptz not null default now();
 alter table public.hackathons drop column if exists date;
 alter table public.hackathons drop column if exists members;
+
+create or replace function public.set_hackathons_updated_at()
+returns trigger
+language plpgsql
+as $$
+begin
+  new.updated_at = now();
+  return new;
+end;
+$$;
+
+drop trigger if exists hackathons_set_updated_at on public.hackathons;
+create trigger hackathons_set_updated_at
+  before update on public.hackathons
+  for each row execute function public.set_hackathons_updated_at();
 
 create table if not exists public.hackathon_members (
   hackathon_id text not null references public.hackathons(id) on delete cascade,
@@ -28,6 +43,9 @@ create table if not exists public.hackathon_members (
   primary key (hackathon_id, email),
   constraint hackathon_members_email_lower check (email = lower(email))
 );
+
+create index if not exists hackathon_members_email_idx
+  on public.hackathon_members (email);
 
 create table if not exists public.hackathon_folders (
   id uuid primary key default gen_random_uuid(),
@@ -40,13 +58,87 @@ create table if not exists public.hackathon_folders (
 create unique index if not exists hackathon_folders_name_unique
   on public.hackathon_folders (hackathon_id, lower(name));
 
+create table if not exists public.hackathon_activity (
+  id uuid primary key default gen_random_uuid(),
+  hackathon_id text not null references public.hackathons(id) on delete cascade,
+  actor_id uuid not null references auth.users(id) on delete cascade,
+  actor_email text not null default '',
+  action text not null,
+  summary text not null default '',
+  metadata jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists hackathon_activity_hackathon_created_idx
+  on public.hackathon_activity (hackathon_id, created_at desc);
+
+-- Non-recursive security-definer helpers for RLS checks across workspaces, members, folders, activity, and storage.
+create or replace function public.is_hackathon_member(target_hackathon_id text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.hackathons h
+    where h.id = target_hackathon_id
+      and (
+        h.user_id = (select auth.uid())
+        or exists (
+          select 1 from public.hackathon_members m
+          where m.hackathon_id = h.id
+            and m.email = lower(coalesce((select auth.jwt()->>'email'), ''))
+        )
+      )
+  );
+$$;
+
+create or replace function public.can_edit_hackathon(target_hackathon_id text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.hackathons h
+    where h.id = target_hackathon_id
+      and (
+        h.user_id = (select auth.uid())
+        or exists (
+          select 1 from public.hackathon_members m
+          where m.hackathon_id = h.id
+            and m.email = lower(coalesce((select auth.jwt()->>'email'), ''))
+            and m.role = 'editor'
+        )
+      )
+  );
+$$;
+
+create or replace function public.is_hackathon_owner(target_hackathon_id text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.hackathons h
+    where h.id = target_hackathon_id
+      and h.user_id = (select auth.uid())
+  );
+$$;
+
 alter table public.hackathons enable row level security;
 alter table public.hackathon_members enable row level security;
 alter table public.hackathon_folders enable row level security;
+alter table public.hackathon_activity enable row level security;
 
 grant select, insert, update, delete on public.hackathons to authenticated;
-grant select, insert, delete on public.hackathon_members to authenticated;
+grant select, insert, update, delete on public.hackathon_members to authenticated;
 grant select, insert, delete on public.hackathon_folders to authenticated;
+grant select, insert on public.hackathon_activity to authenticated;
 
 drop policy if exists "Users can read their hackathons" on public.hackathons;
 drop policy if exists "Users can create their hackathons" on public.hackathons;
@@ -56,13 +148,7 @@ drop policy if exists "Users can delete their hackathons" on public.hackathons;
 drop policy if exists "hackathons_select_owner_or_collaborator" on public.hackathons;
 create policy "hackathons_select_owner_or_collaborator"
   on public.hackathons for select to authenticated
-  using (
-    user_id = (select auth.uid()) or exists (
-      select 1 from public.hackathon_members m
-      where m.hackathon_id = hackathons.id
-        and m.email = lower((select auth.jwt()->>'email'))
-    )
-  );
+  using (public.is_hackathon_member(id));
 
 drop policy if exists "hackathons_insert_owner" on public.hackathons;
 create policy "hackathons_insert_owner"
@@ -72,22 +158,8 @@ create policy "hackathons_insert_owner"
 drop policy if exists "hackathons_update_owner_or_editor" on public.hackathons;
 create policy "hackathons_update_owner_or_editor"
   on public.hackathons for update to authenticated
-  using (
-    user_id = (select auth.uid()) or exists (
-      select 1 from public.hackathon_members m
-      where m.hackathon_id = hackathons.id
-        and m.email = lower((select auth.jwt()->>'email'))
-        and m.role = 'editor'
-    )
-  )
-  with check (
-    user_id = (select auth.uid()) or exists (
-      select 1 from public.hackathon_members m
-      where m.hackathon_id = hackathons.id
-        and m.email = lower((select auth.jwt()->>'email'))
-        and m.role = 'editor'
-    )
-  );
+  using (public.can_edit_hackathon(id))
+  with check (public.can_edit_hackathon(id));
 
 drop policy if exists "hackathons_delete_owner" on public.hackathons;
 create policy "hackathons_delete_owner"
@@ -95,63 +167,61 @@ create policy "hackathons_delete_owner"
   using (user_id = (select auth.uid()));
 
 drop policy if exists "hackathon_members_select_inviter_or_invitee" on public.hackathon_members;
-create policy "hackathon_members_select_inviter_or_invitee"
+drop policy if exists "hackathon_members_select_member" on public.hackathon_members;
+create policy "hackathon_members_select_member"
   on public.hackathon_members for select to authenticated
-  using (email = lower((select auth.jwt()->>'email')) or invited_by = (select auth.uid()));
+  using (
+    email = lower(coalesce((select auth.jwt()->>'email'), ''))
+    or invited_by = (select auth.uid())
+    or public.is_hackathon_member(hackathon_id)
+  );
 
 drop policy if exists "hackathon_members_insert_owner" on public.hackathon_members;
 create policy "hackathon_members_insert_owner"
   on public.hackathon_members for insert to authenticated
-  with check (exists (
-    select 1 from public.hackathons h
-    where h.id = hackathon_members.hackathon_id and h.user_id = (select auth.uid())
-  ));
+  with check (public.is_hackathon_owner(hackathon_id));
+
+drop policy if exists "hackathon_members_update_owner" on public.hackathon_members;
+create policy "hackathon_members_update_owner"
+  on public.hackathon_members for update to authenticated
+  using (public.is_hackathon_owner(hackathon_id))
+  with check (public.is_hackathon_owner(hackathon_id));
 
 drop policy if exists "hackathon_members_delete_owner" on public.hackathon_members;
 create policy "hackathon_members_delete_owner"
   on public.hackathon_members for delete to authenticated
-  using (exists (
-    select 1 from public.hackathons h
-    where h.id = hackathon_members.hackathon_id and h.user_id = (select auth.uid())
-  ));
+  using (public.is_hackathon_owner(hackathon_id));
 
 drop policy if exists "hackathon_folders_select_collaborator" on public.hackathon_folders;
 create policy "hackathon_folders_select_collaborator"
   on public.hackathon_folders for select to authenticated
-  using (exists (
-    select 1 from public.hackathons h
-    where h.id = hackathon_folders.hackathon_id
-  ));
+  using (public.is_hackathon_member(hackathon_id));
 
 drop policy if exists "hackathon_folders_insert_editor" on public.hackathon_folders;
 create policy "hackathon_folders_insert_editor"
   on public.hackathon_folders for insert to authenticated
   with check (
-    created_by = (select auth.uid()) and exists (
-      select 1 from public.hackathons h
-      where h.id = hackathon_folders.hackathon_id
-        and (h.user_id = (select auth.uid()) or exists (
-          select 1 from public.hackathon_members m
-          where m.hackathon_id = h.id
-            and m.email = lower((select auth.jwt()->>'email'))
-            and m.role = 'editor'
-        ))
-    )
+    created_by = (select auth.uid())
+    and public.can_edit_hackathon(hackathon_id)
   );
 
 drop policy if exists "hackathon_folders_delete_editor" on public.hackathon_folders;
 create policy "hackathon_folders_delete_editor"
   on public.hackathon_folders for delete to authenticated
-  using (exists (
-    select 1 from public.hackathons h
-    where h.id = hackathon_folders.hackathon_id
-      and (h.user_id = (select auth.uid()) or exists (
-        select 1 from public.hackathon_members m
-        where m.hackathon_id = h.id
-          and m.email = lower((select auth.jwt()->>'email'))
-          and m.role = 'editor'
-      ))
-  ));
+  using (public.can_edit_hackathon(hackathon_id));
+
+drop policy if exists "hackathon_activity_select_member" on public.hackathon_activity;
+create policy "hackathon_activity_select_member"
+  on public.hackathon_activity for select to authenticated
+  using (public.is_hackathon_member(hackathon_id));
+
+drop policy if exists "hackathon_activity_insert_member" on public.hackathon_activity;
+create policy "hackathon_activity_insert_member"
+  on public.hackathon_activity for insert to authenticated
+  with check (
+    actor_id = (select auth.uid())
+    and public.is_hackathon_member(hackathon_id)
+  );
 
 insert into storage.buckets (id, name, public, file_size_limit)
 values ('hackathon-files', 'hackathon-files', false, 52428800)
@@ -161,68 +231,34 @@ drop policy if exists "hackathon_files_select_collaborator" on storage.objects;
 create policy "hackathon_files_select_collaborator"
   on storage.objects for select to authenticated
   using (
-    bucket_id = 'hackathon-files' and exists (
-      select 1 from public.hackathons h
-      where h.id = (storage.foldername(name))[1]
-    )
+    bucket_id = 'hackathon-files'
+    and public.is_hackathon_member((storage.foldername(name))[1])
   );
 
 drop policy if exists "hackathon_files_insert_editor" on storage.objects;
 create policy "hackathon_files_insert_editor"
   on storage.objects for insert to authenticated
   with check (
-    bucket_id = 'hackathon-files' and exists (
-      select 1 from public.hackathons h
-      where h.id = (storage.foldername(name))[1]
-        and (h.user_id = (select auth.uid()) or exists (
-          select 1 from public.hackathon_members m
-          where m.hackathon_id = h.id
-            and m.email = lower((select auth.jwt()->>'email'))
-            and m.role = 'editor'
-        ))
-    )
+    bucket_id = 'hackathon-files'
+    and public.can_edit_hackathon((storage.foldername(name))[1])
   );
 
 drop policy if exists "hackathon_files_update_editor" on storage.objects;
 create policy "hackathon_files_update_editor"
   on storage.objects for update to authenticated
   using (
-    bucket_id = 'hackathon-files' and exists (
-      select 1 from public.hackathons h
-      where h.id = (storage.foldername(name))[1]
-        and (h.user_id = (select auth.uid()) or exists (
-          select 1 from public.hackathon_members m
-          where m.hackathon_id = h.id
-            and m.email = lower((select auth.jwt()->>'email'))
-            and m.role = 'editor'
-        ))
-    )
+    bucket_id = 'hackathon-files'
+    and public.can_edit_hackathon((storage.foldername(name))[1])
   )
   with check (
-    bucket_id = 'hackathon-files' and exists (
-      select 1 from public.hackathons h
-      where h.id = (storage.foldername(name))[1]
-        and (h.user_id = (select auth.uid()) or exists (
-          select 1 from public.hackathon_members m
-          where m.hackathon_id = h.id
-            and m.email = lower((select auth.jwt()->>'email'))
-            and m.role = 'editor'
-        ))
-    )
+    bucket_id = 'hackathon-files'
+    and public.can_edit_hackathon((storage.foldername(name))[1])
   );
 
 drop policy if exists "hackathon_files_delete_editor" on storage.objects;
 create policy "hackathon_files_delete_editor"
   on storage.objects for delete to authenticated
   using (
-    bucket_id = 'hackathon-files' and exists (
-      select 1 from public.hackathons h
-      where h.id = (storage.foldername(name))[1]
-        and (h.user_id = (select auth.uid()) or exists (
-          select 1 from public.hackathon_members m
-          where m.hackathon_id = h.id
-            and m.email = lower((select auth.jwt()->>'email'))
-            and m.role = 'editor'
-        ))
-    )
+    bucket_id = 'hackathon-files'
+    and public.can_edit_hackathon((storage.foldername(name))[1])
   );
