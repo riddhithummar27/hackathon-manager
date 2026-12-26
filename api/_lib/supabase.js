@@ -1,0 +1,87 @@
+import { createClient } from '@supabase/supabase-js';
+
+export const FILES_BUCKET = 'hackathon-files';
+
+export function getSupabaseConfig() {
+  const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
+  const anonKey =
+    process.env.SUPABASE_PUBLISHABLE_KEY ||
+    process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+    process.env.SUPABASE_ANON_KEY ||
+    process.env.VITE_SUPABASE_ANON_KEY;
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+  return { url, anonKey, serviceRoleKey };
+}
+
+export function json(data, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+    },
+  });
+}
+
+export function errorJson(message, status = 400, details) {
+  return json(details ? { error: message, details } : { error: message }, status);
+}
+
+export async function readJson(request) {
+  try {
+    return await request.json();
+  } catch {
+    return null;
+  }
+}
+
+export function getHackathonId(request, context) {
+  if (context?.params?.id) {
+    return decodeURIComponent(context.params.id);
+  }
+  const pathname = new URL(request.url).pathname;
+  const match = pathname.match(/^\/api\/hackathons\/([^/]+)/);
+  return match ? decodeURIComponent(match[1]) : '';
+}
+
+export function mapSupabaseError(error, fallback = 'Database operation failed') {
+  const status = Number(error?.status);
+  if (status >= 400 && status < 600) return status;
+  if (error?.code === '23505') return 409;
+  if (error?.code === '42501') return 403;
+  if (error?.code === 'PGRST116') return 404;
+  return 400;
+}
+
+export async function requireAuth(request) {
+  const { url, anonKey } = getSupabaseConfig();
+  if (!url || !anonKey) {
+    return { response: errorJson('Supabase environment variables are missing on the server.', 500) };
+  }
+
+  const authHeader = request.headers.get('authorization') || '';
+  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  if (!token) {
+    return { response: errorJson('Missing bearer authorization token.', 401) };
+  }
+
+  const supabase = createClient(url, anonKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: { headers: { Authorization: `Bearer ${token}` } },
+  });
+
+  const { data, error } = await supabase.auth.getUser(token);
+  if (error || !data?.user) {
+    return { response: errorJson(error?.message || 'Invalid or expired session.', 401) };
+  }
+
+  return { supabase, user: data.user, token };
+}
+
+export function createAdminClient() {
+  const { url, serviceRoleKey } = getSupabaseConfig();
+  if (!url || !serviceRoleKey) return null;
+  return createClient(url, serviceRoleKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+}
