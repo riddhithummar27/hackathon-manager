@@ -2,177 +2,168 @@ import { supabase } from './supabase';
 
 const FILES_BUCKET = 'hackathon-files';
 
-export async function getHackathons() {
-  const { data, error } = await supabase
-    .from('hackathons')
-    .select('*')
-    .order('created_at', { ascending: false });
+async function getAccessToken() {
+  if (!supabase) throw new Error('Supabase client is not configured.');
+  const { data, error } = await supabase.auth.getSession();
   if (error) throw error;
-  return data || [];
+  const token = data?.session?.access_token;
+  if (!token) throw new Error('Your session has expired. Please sign in again.');
+  return token;
 }
 
-export async function createHackathon(values, userId) {
-  const { data, error } = await supabase
-    .from('hackathons')
-    .insert({ ...values, user_id: userId })
-    .select()
-    .single();
-  if (error) throw error;
-  const { error: folderError } = await supabase.from('hackathon_folders').insert({
-    hackathon_id: data.id,
-    name: 'General',
-    created_by: userId,
-  });
-  if (folderError) {
-    await supabase.from('hackathons').delete().eq('id', data.id);
-    throw folderError;
+async function apiFetch(path, options = {}) {
+  const token = await getAccessToken();
+  const headers = new Headers(options.headers || {});
+  headers.set('Authorization', `Bearer ${token}`);
+  if (options.body && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
   }
-  return data;
+
+  const response = await fetch(path, {
+    ...options,
+    headers,
+  });
+
+  const contentType = response.headers.get('content-type') || '';
+  const payload = contentType.includes('application/json')
+    ? await response.json()
+    : { error: await response.text() };
+
+  if (!response.ok) {
+    throw new Error(payload?.error || `Request failed (${response.status})`);
+  }
+  return payload;
+}
+
+export async function getBackendHealth() {
+  const res = await fetch('/api/health');
+  return res.json();
+}
+
+export async function getHackathons() {
+  const data = await apiFetch('/api/hackathons');
+  return data.hackathons || [];
+}
+
+export async function createHackathon(values) {
+  const data = await apiFetch('/api/hackathons', {
+    method: 'POST',
+    body: JSON.stringify(values),
+  });
+  return data.hackathon;
 }
 
 export async function updateHackathon(id, patch) {
-  const { data, error } = await supabase
-    .from('hackathons')
-    .update(patch)
-    .eq('id', id)
-    .select()
-    .single();
-  if (error) throw error;
-  return data;
+  const data = await apiFetch(`/api/hackathons/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
+  return data.hackathon;
 }
 
 export async function deleteHackathon(id) {
-  const folders = await getFolders(id);
-  for (const folder of folders) {
-    const prefix = `${id}/${folder.id}`;
-    const { data, error: listError } = await supabase.storage
-      .from(FILES_BUCKET)
-      .list(prefix, { limit: 1000 });
-    if (listError) throw listError;
-    const paths = (data || [])
-      .filter((item) => item.name && !item.name.startsWith('.'))
-      .map((item) => `${prefix}/${item.name}`);
-    if (paths.length) {
-      const { error: removeError } = await supabase.storage.from(FILES_BUCKET).remove(paths);
-      if (removeError) throw removeError;
-    }
-  }
-  const { error } = await supabase.from('hackathons').delete().eq('id', id);
-  if (error) throw error;
+  return apiFetch(`/api/hackathons/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
 }
 
 export async function getFolders(hackathonId) {
-  const { data, error } = await supabase
-    .from('hackathon_folders')
-    .select('id,name,created_at')
-    .eq('hackathon_id', hackathonId)
-    .order('name');
-  if (error) throw error;
-  return data || [];
+  const data = await apiFetch(`/api/hackathons/${encodeURIComponent(hackathonId)}/folders`);
+  return data.folders || [];
 }
 
-export async function createFolder(hackathonId, name, userId) {
-  const { data, error } = await supabase
-    .from('hackathon_folders')
-    .insert({ hackathon_id: hackathonId, name: name.trim(), created_by: userId })
-    .select('id,name,created_at')
-    .single();
-  if (error) throw error;
-  return data;
+export async function createFolder(hackathonId, name) {
+  const data = await apiFetch(`/api/hackathons/${encodeURIComponent(hackathonId)}/folders`, {
+    method: 'POST',
+    body: JSON.stringify({ name }),
+  });
+  return data.folder;
 }
 
-function safeFilename(name) {
-  return name.replace(/[\\/\\?#%:*|"<>]/g, '_').replace(/\s+/g, '_');
+export async function deleteFolder(hackathonId, folderId) {
+  return apiFetch(
+    `/api/hackathons/${encodeURIComponent(hackathonId)}/folders?folderId=${encodeURIComponent(folderId)}`,
+    { method: 'DELETE' }
+  );
 }
 
 export async function uploadWorkspaceFile(hackathonId, folderId, file) {
-  const path = `${hackathonId}/${folderId}/${crypto.randomUUID()}-${safeFilename(file.name)}`;
-  const { error } = await supabase.storage.from(FILES_BUCKET).upload(path, file, {
-    cacheControl: '3600',
-    upsert: false,
-    contentType: file.type || 'application/octet-stream',
-  });
+  const { path, token } = await apiFetch(
+    `/api/hackathons/${encodeURIComponent(hackathonId)}/files`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        action: 'upload-url',
+        folderId,
+        filename: file.name,
+      }),
+    }
+  );
+
+  const { error } = await supabase.storage
+    .from(FILES_BUCKET)
+    .uploadToSignedUrl(path, token, file, {
+      contentType: file.type || 'application/octet-stream',
+    });
   if (error) throw error;
+
+  await apiFetch(`/api/hackathons/${encodeURIComponent(hackathonId)}/files`, {
+    method: 'POST',
+    body: JSON.stringify({
+      action: 'record',
+      folderId,
+      name: file.name,
+      size: file.size,
+      type: file.type || '',
+    }),
+  }).catch(() => {});
+
   return { path, name: file.name, size: file.size, type: file.type || '' };
 }
 
 export async function getWorkspaceFiles(hackathonId, folderId) {
-  const prefix = `${hackathonId}/${folderId}`;
-  const { data, error } = await supabase.storage.from(FILES_BUCKET).list(prefix, {
-    limit: 200,
-    sortBy: { column: 'created_at', order: 'desc' },
-  });
-  if (error) throw error;
-  return Promise.all(
-    (data || [])
-      .filter((item) => item.name && !item.name.startsWith('.'))
-      .map(async (item) => {
-        const path = `${prefix}/${item.name}`;
-        const { data: signed, error: signedError } = await supabase.storage
-          .from(FILES_BUCKET)
-          .createSignedUrl(path, 60 * 30);
-        if (signedError) throw signedError;
-        const originalName = item.name.replace(/^[0-9a-f-]+-/i, '');
-        return {
-          path,
-          name: originalName.replace(/_/g, ' '),
-          size: item.metadata?.size || 0,
-          type: item.metadata?.mimetype || '',
-          url: signed.signedUrl,
-          createdAt: item.created_at,
-        };
-      })
+  const data = await apiFetch(
+    `/api/hackathons/${encodeURIComponent(hackathonId)}/files?folderId=${encodeURIComponent(folderId)}`
   );
+  return data.files || [];
 }
 
-export async function deleteWorkspaceFile(path) {
-  const { error } = await supabase.storage.from(FILES_BUCKET).remove([path]);
-  if (error) throw error;
+export async function deleteWorkspaceFile(hackathonId, path) {
+  return apiFetch(`/api/hackathons/${encodeURIComponent(hackathonId)}/files`, {
+    method: 'DELETE',
+    body: JSON.stringify({ path }),
+  });
 }
 
 export async function getCollaborators(hackathonId) {
-  const { data, error } = await supabase
-    .from('hackathon_members')
-    .select('email,role,created_at')
-    .eq('hackathon_id', hackathonId)
-    .order('created_at');
-  if (error) throw error;
-  return data || [];
+  const data = await apiFetch(`/api/hackathons/${encodeURIComponent(hackathonId)}/members`);
+  return data.members || [];
 }
 
-export async function inviteCollaborator(hackathonId, email, role, userId) {
-  const invitedEmail = email.trim().toLowerCase();
-  const { error } = await supabase.from('hackathon_members').insert({
-    hackathon_id: hackathonId,
-    email: invitedEmail,
-    role,
-    invited_by: userId,
+export async function inviteCollaborator(hackathonId, email, role) {
+  const data = await apiFetch(`/api/hackathons/${encodeURIComponent(hackathonId)}/members`, {
+    method: 'POST',
+    body: JSON.stringify({ email, role }),
   });
-  if (error) throw error;
+  return data.member;
+}
 
-  const { error: mailError } = await supabase.auth.signInWithOtp({
-    email: invitedEmail,
-    options: {
-      shouldCreateUser: true,
-      emailRedirectTo: `${window.location.origin}/auth`,
-    },
+export async function updateCollaboratorRole(hackathonId, email, role) {
+  const data = await apiFetch(`/api/hackathons/${encodeURIComponent(hackathonId)}/members`, {
+    method: 'PATCH',
+    body: JSON.stringify({ email, role }),
   });
-  if (mailError) {
-    await supabase
-      .from('hackathon_members')
-      .delete()
-      .eq('hackathon_id', hackathonId)
-      .eq('email', invitedEmail);
-    throw mailError;
-  }
-  return invitedEmail;
+  return data.member;
 }
 
 export async function removeCollaborator(hackathonId, email) {
-  const { error } = await supabase
-    .from('hackathon_members')
-    .delete()
-    .eq('hackathon_id', hackathonId)
-    .eq('email', email);
-  if (error) throw error;
+  return apiFetch(
+    `/api/hackathons/${encodeURIComponent(hackathonId)}/members?email=${encodeURIComponent(email)}`,
+    { method: 'DELETE' }
+  );
+}
+
+export async function getWorkspaceActivity(hackathonId) {
+  const data = await apiFetch(`/api/hackathons/${encodeURIComponent(hackathonId)}/activity`);
+  return data.activity || [];
 }
