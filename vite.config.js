@@ -2,7 +2,6 @@ import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
 import fs from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 
 function matchApiRoute(pathname) {
   const clean = pathname.replace(/^\/api\/?/, '').replace(/\/+$/, '');
@@ -60,8 +59,7 @@ function localApiPlugin() {
           }
 
           const method = (req.method || 'GET').toUpperCase();
-          const modUrl = `${pathToFileURL(match.file).href}?t=${fs.statSync(match.file).mtimeMs}`;
-          const mod = await import(modUrl);
+          const mod = await server.ssrLoadModule(match.file);
           const handler = mod[method];
 
           if (typeof handler !== 'function') {

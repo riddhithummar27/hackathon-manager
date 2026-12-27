@@ -13,7 +13,7 @@ import {
   Sparkles,
   User,
 } from 'lucide-react';
-import { supabase } from '../lib/supabase';
+import { supabase, supabaseKey, supabaseUrl } from '../lib/supabase';
 
 const MODE_META = {
   signin: {
@@ -178,6 +178,24 @@ export default function AuthPage({ initialMode = 'signin', onModeRoute, onRecove
     if (!supabase) return;
     setError('');
     setLoading(true);
+    try {
+      const res = await fetch(`${supabaseUrl}/auth/v1/settings`, {
+        headers: { apikey: supabaseKey },
+      });
+      if (res.ok) {
+        const settings = await res.json();
+        if (settings?.external && settings.external[provider] === false) {
+          const label = provider === 'google' ? 'Google' : 'GitHub';
+          setError(
+            `${label} sign-in is disabled in Supabase. Enable ${label} under Authentication → Providers → ${label} with your OAuth Client ID & Secret, or sign in with email and password below.`
+          );
+          setLoading(false);
+          return;
+        }
+      }
+    } catch {
+      // Proceed to OAuth redirect if settings probe fails
+    }
     const { error: oauthError } = await supabase.auth.signInWithOAuth({
       provider,
       options: { redirectTo: `${window.location.origin}/auth` },

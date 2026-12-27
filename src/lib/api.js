@@ -135,17 +135,47 @@ export async function deleteWorkspaceFile(hackathonId, path) {
   });
 }
 
+export async function getNotes(hackathonId) {
+  const data = await apiFetch(`/api/hackathons/${encodeURIComponent(hackathonId)}/notes`);
+  return data.notes || [];
+}
+
+export async function createNote(hackathonId, payload) {
+  const data = await apiFetch(`/api/hackathons/${encodeURIComponent(hackathonId)}/notes`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return data.note;
+}
+
+export async function updateNote(hackathonId, payload) {
+  const data = await apiFetch(`/api/hackathons/${encodeURIComponent(hackathonId)}/notes`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+  return data.note;
+}
+
+export async function deleteNote(hackathonId, noteId) {
+  return apiFetch(
+    `/api/hackathons/${encodeURIComponent(hackathonId)}/notes?noteId=${encodeURIComponent(noteId)}`,
+    { method: 'DELETE' }
+  );
+}
+
 export async function getCollaborators(hackathonId) {
   const data = await apiFetch(`/api/hackathons/${encodeURIComponent(hackathonId)}/members`);
   return data.members || [];
 }
 
-export async function inviteCollaborator(hackathonId, email, role) {
-  const data = await apiFetch(`/api/hackathons/${encodeURIComponent(hackathonId)}/members`, {
+export async function inviteCollaborator(hackathonId, payload) {
+  return apiFetch(`/api/hackathons/${encodeURIComponent(hackathonId)}/members`, {
     method: 'POST',
-    body: JSON.stringify({ email, role }),
+    body: JSON.stringify({
+      ...payload,
+      origin: window.location.origin,
+    }),
   });
-  return data.member;
 }
 
 export async function updateCollaboratorRole(hackathonId, email, role) {
