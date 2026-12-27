@@ -1,14 +1,21 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  Activity,
+  AlertTriangle,
+  CalendarDays,
+  Check,
+  Clock3,
+  Copy,
   File,
   FileText,
   Folder,
   FolderPlus,
   LogOut,
   Mail,
+  Pencil,
   Plus,
+  Save,
+  Send,
   Trash2,
   Upload,
   Users,
@@ -18,23 +25,44 @@ import { supabase } from './lib/supabase';
 import {
   createFolder,
   createHackathon,
+  createNote,
   deleteFolder,
   deleteHackathon,
+  deleteNote,
   deleteWorkspaceFile,
   getCollaborators,
   getFolders,
   getHackathons,
-  getWorkspaceActivity,
+  getNotes,
   getWorkspaceFiles,
   inviteCollaborator,
   removeCollaborator,
   updateCollaboratorRole,
   updateHackathon,
+  updateNote,
   uploadWorkspaceFile,
 } from './lib/api';
 import AuthPage from './pages/AuthPage';
 import './style.css';
 import './simple.css';
+
+const CHECKLIST_ITEMS = [
+  { key: 'ps_done', label: 'PS Done' },
+  { key: 'registration_done', label: 'Registration Done' },
+  { key: 'ppt_submitted', label: 'PPT Submitted' },
+  { key: 'result_announced', label: 'Result Announced' },
+];
+
+function formatDeadline(dateStr, short = false) {
+  if (!dateStr) return '';
+  const parsed = new Date(`${dateStr}T12:00:00`);
+  if (Number.isNaN(parsed.getTime())) return dateStr;
+  return parsed.toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    ...(short ? {} : { year: 'numeric' }),
+  });
+}
 
 function formatTime(value) {
   if (!value) return '';
@@ -44,6 +72,51 @@ function formatTime(value) {
     hour: 'numeric',
     minute: '2-digit',
   });
+}
+
+function formatLastEdited(value) {
+  if (!value) return 'Just now';
+  return new Date(value).toLocaleString(undefined, {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+}
+
+function getAuthorTone(name) {
+  const tones = ['tone-sage', 'tone-lilac', 'tone-peach', 'tone-sky', 'tone-rose'];
+  const text = String(name || 'M').toLowerCase();
+  let sum = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    sum += text.charCodeAt(i);
+  }
+  return tones[sum % tones.length];
+}
+
+function renderLinkedText(content) {
+  const parts = String(content || '').split(/(https?:\/\/[^\s]+)/g);
+  return parts.map((part, idx) => {
+    if (/^https?:\/\/[^\s]+$/i.test(part)) {
+      return (
+        <a key={idx} href={part} target="_blank" rel="noreferrer">
+          {part}
+        </a>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
+
+function resolveUserName(user) {
+  return (
+    user?.user_metadata?.full_name?.trim() ||
+    user?.user_metadata?.name?.trim() ||
+    user?.user_metadata?.user_name?.trim() ||
+    user?.email?.split('@')[0] ||
+    'Member'
+  );
 }
 
 function App() {
@@ -56,15 +129,35 @@ function App() {
   const [folderId, setFolderId] = useState('');
   const [files, setFiles] = useState([]);
   const [members, setMembers] = useState([]);
-  const [activity, setActivity] = useState([]);
+  const [notes, setNotes] = useState([]);
   const [newName, setNewName] = useState('');
+
+  const [inviteName, setInviteName] = useState('');
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState('editor');
+  const [inviteMessage, setInviteMessage] = useState('');
+  const [sendInviteEmail, setSendInviteEmail] = useState(true);
+  const [inviteDelivery, setInviteDelivery] = useState(null);
+  const [inviteSending, setInviteSending] = useState(false);
+
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [teamOpen, setTeamOpen] = useState(false);
-  const notesTimer = useRef(null);
+
+  const [newNoteText, setNewNoteText] = useState('');
+  const [editingNoteId, setEditingNoteId] = useState('');
+  const [editingNoteText, setEditingNoteText] = useState('');
+  const [notesSaving, setNotesSaving] = useState(false);
+  const [noteToDelete, setNoteToDelete] = useState(null);
+  const [notesDeleteStep, setNotesDeleteStep] = useState(0);
+  const [newHackathonOpen, setNewHackathonOpen] = useState(false);
+  const [newHackathonName, setNewHackathonName] = useState('');
+  const [newHackathonDeadline, setNewHackathonDeadline] = useState('');
+  const [newHackathonSaving, setNewHackathonSaving] = useState(false);
+
+  const fileInputRef = useRef(null);
+  const editNoteInputRef = useRef(null);
 
   const current = workspaces.find((item) => item.id === activeId) || workspaces[0];
   const isOwner = current?.user_id === session?.user?.id;
@@ -75,6 +168,7 @@ function App() {
       (member) =>
         member.email === session?.user?.email?.toLowerCase() && member.role === 'editor'
     );
+  const currentUserName = resolveUserName(session?.user);
 
   useEffect(() => {
     let mounted = true;
@@ -138,21 +232,26 @@ function App() {
     };
   }, [session]);
 
-  async function refreshActivity(hackathonId) {
+  function touchLastEdited(hackathonId) {
     if (!hackathonId) return;
-    try {
-      const items = await getWorkspaceActivity(hackathonId);
-      setActivity(items);
-    } catch {
-      // Activity feed is non-critical
-    }
+    const now = new Date().toISOString();
+    setWorkspaces((rows) =>
+      rows.map((item) => (item.id === hackathonId ? { ...item, updated_at: now } : item))
+    );
   }
 
   useEffect(() => {
+    setNewNoteText('');
+    setEditingNoteId('');
+    setEditingNoteText('');
+    setNoteToDelete(null);
+    setNotesDeleteStep(0);
+    setInviteDelivery(null);
+
     if (!current?.id) {
       setFolders([]);
       setMembers([]);
-      setActivity([]);
+      setNotes([]);
       setFolderId('');
       return;
     }
@@ -160,18 +259,18 @@ function App() {
     Promise.all([
       getFolders(current.id),
       getCollaborators(current.id),
-      getWorkspaceActivity(current.id).catch(() => []),
+      getNotes(current.id).catch(() => []),
     ])
-      .then(([nextFolders, nextMembers, nextActivity]) => {
+      .then(([nextFolders, nextMembers, nextNotes]) => {
         if (!alive) return;
         setFolders(nextFolders);
         setMembers(nextMembers);
-        setActivity(nextActivity);
+        setNotes(nextNotes);
         setFolderId((old) =>
           nextFolders.some((folder) => folder.id === old) ? old : nextFolders[0]?.id || ''
         );
       })
-      .catch((e) => setError(`Could not load folders or teammates: ${e.message}`));
+      .catch((e) => setError(`Could not load workspace data: ${e.message}`));
     return () => {
       alive = false;
     };
@@ -193,34 +292,196 @@ function App() {
     };
   }, [current?.id, folderId]);
 
-  function changeNotes(value) {
-    setWorkspaces((rows) =>
-      rows.map((item) => (item.id === current.id ? { ...item, notes: value } : item))
-    );
-    clearTimeout(notesTimer.current);
-    notesTimer.current = setTimeout(() => {
-      updateHackathon(current.id, { notes: value })
-        .then(() => refreshActivity(current.id))
-        .catch((e) => setError(`Notes could not be saved: ${e.message}`));
-    }, 500);
+  async function editMyDisplayName() {
+    if (!session?.user || !supabase) return;
+    const next = window.prompt('Your visible display name on notes & invites', currentUserName);
+    if (!next?.trim()) return;
+    setError('');
+    const { data, error: updateErr } = await supabase.auth.updateUser({
+      data: { full_name: next.trim() },
+    });
+    if (updateErr) {
+      setError(updateErr.message);
+      return;
+    }
+    if (data?.user) {
+      setSession((prev) => (prev ? { ...prev, user: data.user } : prev));
+    }
+    setMessage(`Display name updated to ${next.trim()}`);
   }
 
-  async function addWorkspace() {
-    const name = window.prompt('Name this hackathon');
-    if (!name?.trim() || !session?.user) return;
+  async function addNoteEntry(e) {
+    e.preventDefault();
+    if (!current || !canEdit || !newNoteText.trim()) return;
     setError('');
+    setNotesSaving(true);
+    try {
+      const created = await createNote(current.id, {
+        content: newNoteText,
+        authorName: currentUserName,
+      });
+      setNotes((prev) => [created, ...prev]);
+      setNewNoteText('');
+      setMessage(`Saved note by ${created.author_name}`);
+      touchLastEdited(current.id);
+    } catch (err) {
+      setError(`Note could not be saved: ${err.message}`);
+    } finally {
+      setNotesSaving(false);
+    }
+  }
+
+  function startEditNote(note) {
+    if (!canEdit) return;
+    setEditingNoteId(note.id);
+    setEditingNoteText(note.content || '');
+    requestAnimationFrame(() => {
+      const el = editNoteInputRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(el.value.length, el.value.length);
+      }
+    });
+  }
+
+  async function saveEditedNote(note) {
+    if (!current || !canEdit) return;
+    if (!editingNoteText.trim()) {
+      setError('Note text cannot be empty. Use Delete if you want to remove it.');
+      return;
+    }
+    setError('');
+    setNotesSaving(true);
+    try {
+      const updated = await updateNote(current.id, {
+        noteId: note.id,
+        content: editingNoteText,
+        editorName: currentUserName,
+      });
+      setNotes((prev) => prev.map((item) => (item.id === note.id ? updated : item)));
+      setEditingNoteId('');
+      setEditingNoteText('');
+      setMessage('Note saved');
+      touchLastEdited(current.id);
+    } catch (err) {
+      setError(`Note could not be saved: ${err.message}`);
+    } finally {
+      setNotesSaving(false);
+    }
+  }
+
+  function requestDeleteNote(note) {
+    if (!canEdit) return;
+    setNoteToDelete(note);
+    setNotesDeleteStep(1);
+  }
+
+  async function confirmDeleteNote() {
+    if (!current || !canEdit || !noteToDelete) return;
+    setError('');
+    setNotesSaving(true);
+    try {
+      await deleteNote(current.id, noteToDelete.id);
+      setNotes((prev) => prev.filter((item) => item.id !== noteToDelete.id));
+      if (editingNoteId === noteToDelete.id) {
+        setEditingNoteId('');
+        setEditingNoteText('');
+      }
+      setNoteToDelete(null);
+      setNotesDeleteStep(0);
+      setMessage('Note deleted');
+      touchLastEdited(current.id);
+    } catch (err) {
+      setError(`Note could not be deleted: ${err.message}`);
+    } finally {
+      setNotesSaving(false);
+    }
+  }
+
+  async function toggleMilestone(item) {
+    if (!current || !canEdit) return;
+    setError('');
+    const prevMilestones = {
+      ps_done: false,
+      registration_done: false,
+      ppt_submitted: false,
+      result_announced: false,
+      ...(current.milestones || {}),
+    };
+    const nextValue = !prevMilestones[item.key];
+    const nextMilestones = { ...prevMilestones, [item.key]: nextValue };
+
+    setWorkspaces((rows) =>
+      rows.map((ws) => (ws.id === current.id ? { ...ws, milestones: nextMilestones } : ws))
+    );
+
+    try {
+      const updated = await updateHackathon(current.id, { milestones: nextMilestones });
+      setWorkspaces((rows) =>
+        rows.map((ws) => (ws.id === current.id ? { ...ws, ...updated } : ws))
+      );
+      setMessage(nextValue ? `Marked ${item.label}` : `Unchecked ${item.label}`);
+      touchLastEdited(current.id);
+    } catch (err) {
+      setWorkspaces((rows) =>
+        rows.map((ws) => (ws.id === current.id ? { ...ws, milestones: prevMilestones } : ws))
+      );
+      setError(`Could not update checklist: ${err.message}`);
+    }
+  }
+
+  function addWorkspace() {
+    setNewHackathonName('');
+    setNewHackathonDeadline('');
+    setNewHackathonOpen(true);
+  }
+
+  async function submitNewWorkspace(e) {
+    e.preventDefault();
+    if (!newHackathonName.trim() || !session?.user) return;
+    setError('');
+    setNewHackathonSaving(true);
     try {
       const item = await createHackathon({
         id: crypto.randomUUID(),
-        name: name.trim(),
+        name: newHackathonName.trim(),
+        deadline: newHackathonDeadline || null,
         notes: '',
         links: [],
       });
       setWorkspaces((rows) => [item, ...rows]);
       setActiveId(item.id);
+      setNewHackathonOpen(false);
       setMessage('Workspace created');
-    } catch (e) {
-      setError(e.message);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setNewHackathonSaving(false);
+    }
+  }
+
+  async function updateDeadline(nextDate) {
+    if (!current || !canEdit) return;
+    setError('');
+    const prevDeadline = current.deadline || null;
+    const normalized = nextDate || null;
+    setWorkspaces((rows) =>
+      rows.map((ws) => (ws.id === current.id ? { ...ws, deadline: normalized } : ws))
+    );
+    try {
+      const updated = await updateHackathon(current.id, { deadline: normalized });
+      setWorkspaces((rows) =>
+        rows.map((ws) => (ws.id === current.id ? { ...ws, ...updated } : ws))
+      );
+      setMessage(
+        normalized ? `Deadline set to ${formatDeadline(normalized)}` : 'Deadline cleared'
+      );
+      touchLastEdited(current.id);
+    } catch (err) {
+      setWorkspaces((rows) =>
+        rows.map((ws) => (ws.id === current.id ? { ...ws, deadline: prevDeadline } : ws))
+      );
+      setError(`Could not update deadline: ${err.message}`);
     }
   }
 
@@ -234,7 +495,7 @@ function App() {
       setFolderId(folder.id);
       setNewName('');
       setMessage('Folder added');
-      refreshActivity(current.id);
+      touchLastEdited(current.id);
     } catch (e) {
       setError(e.message);
     }
@@ -252,7 +513,7 @@ function App() {
         setFolderId(remaining[0]?.id || '');
       }
       setMessage(`Folder "${folder.name}" deleted`);
-      refreshActivity(current.id);
+      touchLastEdited(current.id);
     } catch (e) {
       setError(e.message);
     }
@@ -261,16 +522,23 @@ function App() {
   async function upload(event) {
     const selected = [...(event.target.files || [])];
     event.target.value = '';
-    if (!current || !folderId || !selected.length) return;
+    if (!current || !selected.length) return;
     setError('');
     setLoading(true);
     try {
-      for (const file of selected) {
-        await uploadWorkspaceFile(current.id, folderId, file);
+      let targetFolderId = folderId;
+      if (!targetFolderId) {
+        const created = await createFolder(current.id, 'General');
+        setFolders([created]);
+        setFolderId(created.id);
+        targetFolderId = created.id;
       }
-      setFiles(await getWorkspaceFiles(current.id, folderId));
+      for (const file of selected) {
+        await uploadWorkspaceFile(current.id, targetFolderId, file);
+      }
+      setFiles(await getWorkspaceFiles(current.id, targetFolderId));
       setMessage(selected.length === 1 ? 'File uploaded' : `${selected.length} files uploaded`);
-      refreshActivity(current.id);
+      touchLastEdited(current.id);
     } catch (e) {
       setError(e.message);
     } finally {
@@ -284,7 +552,7 @@ function App() {
     try {
       await deleteWorkspaceFile(current.id, file.path);
       setFiles((rows) => rows.filter((item) => item.path !== file.path));
-      refreshActivity(current.id);
+      touchLastEdited(current.id);
     } catch (e) {
       setError(e.message);
     }
@@ -294,14 +562,64 @@ function App() {
     event.preventDefault();
     if (!current || !inviteEmail.trim()) return;
     setError('');
+    setInviteSending(true);
     try {
-      const member = await inviteCollaborator(current.id, inviteEmail, inviteRole);
+      const result = await inviteCollaborator(current.id, {
+        email: inviteEmail,
+        name: inviteName,
+        role: inviteRole,
+        sendEmail: sendInviteEmail,
+        message: inviteMessage,
+      });
+      const member = result.member;
+      const delivery = result.emailDelivery;
       setMembers((rows) => [...rows, member]);
+      setInviteName('');
       setInviteEmail('');
-      setMessage(`Added ${member.email} as ${member.role}`);
-      refreshActivity(current.id);
+      setInviteMessage('');
+      setInviteDelivery(delivery || null);
+
+      if (delivery?.sent) {
+        setMessage(`Invited ${member.name || member.email} & sent email from ${delivery.inviterEmail}`);
+      } else if (delivery?.requested) {
+        setMessage(
+          `Added ${member.name || member.email}. Use the mail button below to send from ${delivery.inviterEmail}.`
+        );
+      } else {
+        setMessage(`Added ${member.name || member.email} as ${member.role}`);
+      }
+      touchLastEdited(current.id);
     } catch (e) {
       setError(e.message);
+    } finally {
+      setInviteSending(false);
+    }
+  }
+
+  async function sendSupabaseSignInLink(emailAddress) {
+    if (!supabase || !emailAddress) return;
+    setError('');
+    const { error: otpErr } = await supabase.auth.signInWithOtp({
+      email: emailAddress,
+      options: {
+        shouldCreateUser: true,
+        emailRedirectTo: `${window.location.origin}/auth`,
+      },
+    });
+    if (otpErr) {
+      setError(`Could not send Supabase sign-in link: ${otpErr.message}`);
+      return;
+    }
+    setMessage(`Sent sign-in link to ${emailAddress}`);
+  }
+
+  async function copyInviteDetails(delivery) {
+    if (!delivery?.inviteText) return;
+    try {
+      await navigator.clipboard.writeText(delivery.inviteText);
+      setMessage('Invite message copied to clipboard');
+    } catch {
+      setError('Could not access clipboard');
     }
   }
 
@@ -314,7 +632,7 @@ function App() {
         rows.map((member) => (member.email === email ? updated : member))
       );
       setMessage(`Updated ${email} to ${nextRole}`);
-      refreshActivity(current.id);
+      touchLastEdited(current.id);
     } catch (e) {
       setError(e.message);
     }
@@ -327,7 +645,7 @@ function App() {
       await removeCollaborator(current.id, email);
       setMembers((rows) => rows.filter((member) => member.email !== email));
       setMessage(`Removed ${email}`);
-      refreshActivity(current.id);
+      touchLastEdited(current.id);
     } catch (e) {
       setError(e.message);
     }
@@ -354,7 +672,74 @@ function App() {
         <p>
           Add your project URL and publishable key to <code>.env.local</code>, then restart the app.
         </p>
-      </main>
+        {newHackathonOpen && (
+        <div
+          className="dialog-backdrop"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !newHackathonSaving) {
+              setNewHackathonOpen(false);
+            }
+          }}
+        >
+          <section
+            className="confirm-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="new-hackathon-heading"
+          >
+            <div className="dialog-head">
+              <div>
+                <span className="small-kicker">NEW WORKSPACE</span>
+                <h2 id="new-hackathon-heading">Create a hackathon</h2>
+              </div>
+              <button
+                type="button"
+                className="icon-button"
+                disabled={newHackathonSaving}
+                onClick={() => setNewHackathonOpen(false)}
+                aria-label="Close"
+              >
+                <X size={19} />
+              </button>
+            </div>
+            <form className="new-hackathon-form" onSubmit={submitNewWorkspace}>
+              <label>
+                Hackathon name
+                <input
+                  autoFocus
+                  type="text"
+                  required
+                  placeholder="e.g. HackCrypt 2027"
+                  value={newHackathonName}
+                  onChange={(e) => setNewHackathonName(e.target.value)}
+                />
+              </label>
+              <label>
+                Deadline (optional)
+                <input
+                  type="date"
+                  value={newHackathonDeadline}
+                  onChange={(e) => setNewHackathonDeadline(e.target.value)}
+                />
+              </label>
+              <div className="confirm-actions">
+                <button
+                  type="button"
+                  className="quiet-button"
+                  disabled={newHackathonSaving}
+                  onClick={() => setNewHackathonOpen(false)}
+                >
+                  Cancel
+                </button>
+                <button className="main-button" disabled={newHackathonSaving}>
+                  <Plus size={15} /> {newHackathonSaving ? 'Creating…' : 'Create hackathon'}
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
+    </main>
     );
   }
   if (!session || recoveryMode) {
@@ -366,12 +751,6 @@ function App() {
     );
   }
 
-  const userName =
-    session.user.user_metadata?.full_name ||
-    session.user.user_metadata?.name ||
-    session.user.user_metadata?.user_name ||
-    session.user.email;
-
   return (
     <main className="simple-app">
       <header className="simple-topbar">
@@ -380,7 +759,19 @@ function App() {
           <span>hackbase</span>
         </a>
         <div className="top-actions">
-          <span className="user-email">{session.user.email || userName}</span>
+          <button
+            type="button"
+            className="user-pill"
+            title="Click to edit your visible name"
+            onClick={editMyDisplayName}
+          >
+            <span className={`author-dot ${getAuthorTone(currentUserName)}`}>
+              {currentUserName.slice(0, 1).toUpperCase()}
+            </span>
+            <span className="user-name">{currentUserName}</span>
+            <span className="user-email">({session.user.email})</span>
+            <Pencil size={12} />
+          </button>
           <button className="quiet-button" onClick={() => supabase.auth.signOut()}>
             <LogOut size={16} /> Sign out
           </button>
@@ -406,7 +797,12 @@ function App() {
                 onClick={() => setActiveId(item.id)}
               >
                 <span className="workspace-dot" />
-                {item.name}
+                <span className="workspace-item-name">{item.name}</span>
+                {item.deadline && (
+                  <span className="workspace-deadline" title={`Deadline: ${formatDeadline(item.deadline)}`}>
+                    {formatDeadline(item.deadline, true)}
+                  </span>
+                )}
               </button>
             ))}
           </nav>
@@ -433,31 +829,72 @@ function App() {
           ) : (
             <>
               <div className="workspace-header">
-                <div>
+                <div className="workspace-title-block">
                   <span className="small-kicker">HACKATHON WORKSPACE</span>
-                  <input
-                    className="workspace-title"
-                    aria-label="Hackathon name"
-                    value={current.name}
-                    disabled={!canEdit}
-                    onChange={(e) =>
-                      setWorkspaces((rows) =>
-                        rows.map((item) =>
-                          item.id === current.id ? { ...item, name: e.target.value } : item
+                  <div className="workspace-title-row">
+                    <input
+                      className="workspace-title"
+                      aria-label="Hackathon name"
+                      value={current.name}
+                      disabled={!canEdit}
+                      onChange={(e) =>
+                        setWorkspaces((rows) =>
+                          rows.map((item) =>
+                            item.id === current.id ? { ...item, name: e.target.value } : item
+                          )
                         )
-                      )
-                    }
-                    onBlur={(e) =>
-                      updateHackathon(current.id, { name: e.target.value })
-                        .then(() => refreshActivity(current.id))
-                        .catch((err) => setError(err.message))
-                    }
-                  />
-                  <p>Write anything and keep every project file in one place.</p>
+                      }
+                      onBlur={(e) =>
+                        updateHackathon(current.id, { name: e.target.value })
+                          .then((updated) =>
+                            setWorkspaces((rows) =>
+                              rows.map((item) =>
+                                item.id === current.id ? { ...item, ...updated } : item
+                              )
+                            )
+                          )
+                          .catch((err) => setError(err.message))
+                      }
+                    />
+                    <div className={`deadline-pill ${current.deadline ? 'has-date' : ''}`}>
+                      <CalendarDays size={14} />
+                      <span className="deadline-label">Deadline</span>
+                      {canEdit ? (
+                        <>
+                          <input
+                            type="date"
+                            aria-label="Hackathon deadline"
+                            className="deadline-input"
+                            value={current.deadline || ''}
+                            onChange={(e) => updateDeadline(e.target.value)}
+                          />
+                          {current.deadline && (
+                            <button
+                              type="button"
+                              className="deadline-clear"
+                              title="Clear deadline"
+                              aria-label="Clear deadline"
+                              onClick={() => updateDeadline('')}
+                            >
+                              <X size={13} />
+                            </button>
+                          )}
+                        </>
+                      ) : (
+                        <span className="deadline-readonly">
+                          {current.deadline ? formatDeadline(current.deadline) : 'Not set'}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <p>
+                    Write collaborative notes with visible author names and keep every project
+                    file in one place.
+                  </p>
                 </div>
                 <div className="header-buttons">
                   <button className="quiet-button" onClick={() => setTeamOpen(true)}>
-                    <Users size={16} /> Team
+                    <Users size={16} /> Team & Invite
                   </button>
                   {isOwner && (
                     <button
@@ -471,22 +908,164 @@ function App() {
                 </div>
               </div>
 
+              <section className="checklist-panel" aria-label="Hackathon checklist">
+                <div className="checklist-head">
+                  <div>
+                    <span className="small-kicker">HACKATHON CHECKLIST</span>
+                    <span className="checklist-progress">
+                      {CHECKLIST_ITEMS.filter((item) => current.milestones?.[item.key]).length} of{' '}
+                      {CHECKLIST_ITEMS.length} completed
+                    </span>
+                  </div>
+                </div>
+                <div className="checklist-buttons">
+                  {CHECKLIST_ITEMS.map((item) => {
+                    const checked = Boolean(current.milestones?.[item.key]);
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        role="switch"
+                        aria-checked={checked}
+                        disabled={!canEdit}
+                        className={`checklist-btn ${checked ? 'is-done' : ''}`}
+                        onClick={() => toggleMilestone(item)}
+                      >
+                        <span className="checklist-box">
+                          {checked && <Check size={12} />}
+                        </span>
+                        <span>{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+
               <div className="content-grid">
                 <section className="notes-panel">
                   <div className="panel-heading">
                     <div>
-                      <span className="small-kicker">WORKSPACE NOTES</span>
-                      <h2>Write anything</h2>
+                      <span className="small-kicker">COLLABORATIVE WORKSPACE NOTES</span>
+                      <h2>Team notes</h2>
                     </div>
-                    <span className="save-label">Autosaves</span>
+                    <span className="writing-as">
+                      Writing as <b>{currentUserName}</b>
+                    </span>
                   </div>
-                  <textarea
-                    aria-label="Hackathon notes"
-                    placeholder="Ideas, tasks, links to remember, meeting notes…"
-                    value={current.notes || ''}
-                    disabled={!canEdit}
-                    onChange={(e) => changeNotes(e.target.value)}
-                  />
+
+                  {canEdit && (
+                    <form className="note-composer" onSubmit={addNoteEntry}>
+                      <textarea
+                        aria-label="Write a new note"
+                        placeholder={`Write something as ${currentUserName}…`}
+                        value={newNoteText}
+                        disabled={notesSaving}
+                        onChange={(e) => setNewNoteText(e.target.value)}
+                        onKeyDown={(e) => {
+                          if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+                            e.preventDefault();
+                            if (newNoteText.trim()) addNoteEntry(e);
+                          }
+                        }}
+                      />
+                      <div className="composer-foot">
+                        <small>
+                          Shown with your name: <b>{currentUserName}</b>
+                        </small>
+                        <button
+                          type="submit"
+                          className="main-button note-btn"
+                          disabled={notesSaving || !newNoteText.trim()}
+                        >
+                          <Save size={14} /> {notesSaving ? 'Saving…' : 'Save note'}
+                        </button>
+                      </div>
+                    </form>
+                  )}
+
+                  <div className="notes-feed">
+                    {notes.map((note) => {
+                      const isEditing = editingNoteId === note.id;
+                      const authorLabel = note.author_name || 'Member';
+                      return (
+                        <article className="note-card" key={note.id}>
+                          <div className="note-card-head">
+                            <div className="note-author">
+                              <span className={`author-dot ${getAuthorTone(authorLabel)}`}>
+                                {authorLabel.slice(0, 1).toUpperCase()}
+                              </span>
+                              <div>
+                                <b>{authorLabel}</b>{' '}
+                                <span className="wrote-tag">wrote this</span>
+                                <small>
+                                  {formatTime(note.created_at)}
+                                  {note.updated_by_name &&
+                                  note.updated_at !== note.created_at
+                                    ? ` · edited by ${note.updated_by_name}`
+                                    : ''}
+                                </small>
+                              </div>
+                            </div>
+
+                            {canEdit && (
+                              <div className="notes-actions">
+                                <button
+                                  type="button"
+                                  className={`quiet-button note-btn ${isEditing ? 'is-active' : ''}`}
+                                  onClick={() => startEditNote(note)}
+                                  disabled={notesSaving}
+                                >
+                                  <Pencil size={13} /> Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  className="main-button note-btn"
+                                  onClick={() => saveEditedNote(note)}
+                                  disabled={notesSaving || !isEditing}
+                                >
+                                  <Save size={13} /> Save
+                                </button>
+                                <button
+                                  type="button"
+                                  className="quiet-button note-btn danger-btn"
+                                  onClick={() => requestDeleteNote(note)}
+                                  disabled={notesSaving}
+                                >
+                                  <Trash2 size={13} /> Delete
+                                </button>
+                              </div>
+                            )}
+                          </div>
+
+                          {isEditing ? (
+                            <textarea
+                              ref={editNoteInputRef}
+                              aria-label={`Edit note by ${authorLabel}`}
+                              className="note-edit-area"
+                              value={editingNoteText}
+                              disabled={notesSaving}
+                              onChange={(e) => setEditingNoteText(e.target.value)}
+                              onKeyDown={(e) => {
+                                if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+                                  e.preventDefault();
+                                  saveEditedNote(note);
+                                }
+                              }}
+                            />
+                          ) : (
+                            <div className="note-body">{renderLinkedText(note.content)}</div>
+                          )}
+                        </article>
+                      );
+                    })}
+
+                    {!notes.length && (
+                      <div className="empty-notes">
+                        No notes yet. Write one above — your name will appear on it so teammates
+                        know who wrote what.
+                      </div>
+                    )}
+                  </div>
                 </section>
 
                 <section className="files-panel">
@@ -498,16 +1077,25 @@ function App() {
                       </h2>
                     </div>
                     {canEdit && (
-                      <label className={`main-button upload-trigger ${loading ? 'disabled' : ''}`}>
-                        <Upload size={16} />
-                        {loading ? 'Uploading…' : 'Upload'}
+                      <>
                         <input
+                          ref={fileInputRef}
                           type="file"
                           multiple
-                          disabled={loading || !folderId}
+                          hidden
+                          disabled={loading}
                           onChange={upload}
                         />
-                      </label>
+                        <button
+                          type="button"
+                          className="main-button"
+                          disabled={loading}
+                          onClick={() => fileInputRef.current?.click()}
+                        >
+                          <Upload size={16} />
+                          {loading ? 'Uploading…' : 'Upload'}
+                        </button>
+                      </>
                     )}
                   </div>
 
@@ -607,27 +1195,13 @@ function App() {
                   </div>
                 </section>
 
-                {activity.length > 0 && (
-                  <section className="activity-panel">
-                    <div className="panel-heading">
-                      <div>
-                        <span className="small-kicker">RECENT ACTIVITY</span>
-                        <h2>Workspace log</h2>
-                      </div>
-                      <Activity size={16} className="activity-icon" />
-                    </div>
-                    <ul className="activity-list">
-                      {activity.slice(0, 8).map((entry) => (
-                        <li key={entry.id}>
-                          <span>{entry.summary}</span>
-                          <small>
-                            {entry.actor_email || 'Member'} · {formatTime(entry.created_at)}
-                          </small>
-                        </li>
-                      ))}
-                    </ul>
-                  </section>
-                )}
+              </div>
+
+              <div className="last-edited-bar">
+                <Clock3 size={14} />
+                <span>
+                  Last edited {formatLastEdited(current.updated_at || current.created_at)}
+                </span>
               </div>
             </>
           )}
@@ -659,8 +1233,8 @@ function App() {
           <section className="team-dialog" role="dialog" aria-modal="true" aria-labelledby="team-heading">
             <div className="dialog-head">
               <div>
-                <span className="small-kicker">SHARED WORKSPACE</span>
-                <h2 id="team-heading">Team access</h2>
+                <span className="small-kicker">EMAIL COLLABORATION</span>
+                <h2 id="team-heading">Team & invites</h2>
               </div>
               <button
                 className="icon-button"
@@ -672,64 +1246,77 @@ function App() {
             </div>
             <div className="member-list">
               <div className="member-row">
-                <span className="member-avatar">
-                  {(current.name || 'H').slice(0, 1).toUpperCase()}
+                <span className={`member-avatar ${getAuthorTone(currentUserName)}`}>
+                  {(isOwner ? currentUserName : current.name || 'H').slice(0, 1).toUpperCase()}
                 </span>
                 <div>
-                  <b>Workspace owner</b>
-                  <small>{isOwner ? 'You' : current.user_id}</small>
+                  <b>{isOwner ? `${currentUserName} (Owner)` : 'Workspace owner'}</b>
+                  <small>{isOwner ? session.user.email : current.user_id}</small>
                 </div>
                 <span className="role-pill">Owner</span>
               </div>
-              {members.map((member) => (
-                <div className="member-row" key={member.email}>
-                  <span className="member-avatar">
-                    <Mail size={16} />
-                  </span>
-                  <div>
-                    <b>{member.email}</b>
-                    <small>
-                      {member.role === 'editor'
-                        ? 'Can edit and upload'
-                        : 'Can view and download'}
-                    </small>
+              {members.map((member) => {
+                const label = member.name || member.email.split('@')[0];
+                return (
+                  <div className="member-row" key={member.email}>
+                    <span className={`member-avatar ${getAuthorTone(label)}`}>
+                      {label.slice(0, 1).toUpperCase()}
+                    </span>
+                    <div>
+                      <b>
+                        {label}{' '}
+                        <span className="member-email-inline">({member.email})</span>
+                      </b>
+                      <small>
+                        {member.role === 'editor'
+                          ? 'Can write notes and upload files'
+                          : 'Can view notes and download'}
+                        {member.invited_by_email ? ` · invited by ${member.invited_by_email}` : ''}
+                      </small>
+                    </div>
+                    {isOwner ? (
+                      <select
+                        className="role-select"
+                        aria-label={`Role for ${member.email}`}
+                        value={member.role}
+                        onChange={(e) => changeRole(member.email, e.target.value)}
+                      >
+                        <option value="editor">editor</option>
+                        <option value="viewer">viewer</option>
+                      </select>
+                    ) : (
+                      <span className="role-pill">{member.role}</span>
+                    )}
+                    {isOwner && (
+                      <button
+                        className="icon-button danger-icon"
+                        title="Remove access"
+                        onClick={() => revoke(member.email)}
+                      >
+                        <X size={16} />
+                      </button>
+                    )}
                   </div>
-                  {isOwner ? (
-                    <select
-                      className="role-select"
-                      aria-label={`Role for ${member.email}`}
-                      value={member.role}
-                      onChange={(e) => changeRole(member.email, e.target.value)}
-                    >
-                      <option value="editor">editor</option>
-                      <option value="viewer">viewer</option>
-                    </select>
-                  ) : (
-                    <span className="role-pill">{member.role}</span>
-                  )}
-                  {isOwner && (
-                    <button
-                      className="icon-button danger-icon"
-                      title="Remove access"
-                      onClick={() => revoke(member.email)}
-                    >
-                      <X size={16} />
-                    </button>
-                  )}
-                </div>
-              ))}
-              {!members.length && <p className="no-members">No teammates yet.</p>}
+                );
+              })}
+              {!members.length && <p className="no-members">No teammates invited yet.</p>}
             </div>
+
             {isOwner && (
               <form className="invite-form" onSubmit={sendInvite}>
+                <div className="invite-from-banner">
+                  <Mail size={14} />
+                  <span>
+                    Inviting from logged-in email: <b>{session.user.email}</b>
+                  </span>
+                </div>
                 <label>
-                  Email address
+                  Teammate name
                   <input
-                    type="email"
-                    required
-                    placeholder="teammate@example.com"
-                    value={inviteEmail}
-                    onChange={(e) => setInviteEmail(e.target.value)}
+                    type="text"
+                    placeholder="e.g. Misari"
+                    value={inviteName}
+                    onChange={(e) => setInviteName(e.target.value)}
                   />
                 </label>
                 <label>
@@ -738,15 +1325,235 @@ function App() {
                     value={inviteRole}
                     onChange={(e) => setInviteRole(e.target.value)}
                   >
-                    <option value="editor">Can edit and upload</option>
-                    <option value="viewer">Can view and download</option>
+                    <option value="editor">Can edit & write notes</option>
+                    <option value="viewer">Can view & download</option>
                   </select>
                 </label>
-                <button className="main-button">
-                  <Plus size={16} /> Grant access
+                <label className="full-span">
+                  Teammate email address
+                  <input
+                    type="email"
+                    required
+                    placeholder="teammate@example.com"
+                    value={inviteEmail}
+                    onChange={(e) => setInviteEmail(e.target.value)}
+                  />
+                </label>
+                <label className="full-span">
+                  Personal note (optional)
+                  <input
+                    type="text"
+                    placeholder="Join our hackathon workspace!"
+                    value={inviteMessage}
+                    onChange={(e) => setInviteMessage(e.target.value)}
+                  />
+                </label>
+                <label className="checkbox-row full-span">
+                  <input
+                    type="checkbox"
+                    checked={sendInviteEmail}
+                    onChange={(e) => setSendInviteEmail(e.target.checked)}
+                  />
+                  <span>
+                    Send invite email from <b>{session.user.email}</b>
+                  </span>
+                </label>
+                <button className="main-button" disabled={inviteSending}>
+                  <Send size={15} />{' '}
+                  {inviteSending ? 'Adding teammate…' : 'Grant access & send invite'}
                 </button>
               </form>
             )}
+
+            {inviteDelivery && (
+              <div className="invite-delivery-box">
+                <div className="delivery-status">
+                  <Check size={15} />
+                  <span>
+                    {inviteDelivery.sent
+                      ? `Email sent automatically via ${inviteDelivery.provider} (Reply-To: ${inviteDelivery.inviterEmail}).`
+                      : `Access granted! Send the invite directly from ${inviteDelivery.inviterEmail}:`}
+                  </span>
+                </div>
+                <div className="delivery-actions">
+                  <a
+                    className="main-button note-btn"
+                    href={inviteDelivery.mailtoUrl}
+                  >
+                    <Mail size={14} /> Open email ({inviteDelivery.inviterEmail})
+                  </a>
+                  <button
+                    type="button"
+                    className="quiet-button note-btn"
+                    onClick={() => copyInviteDetails(inviteDelivery)}
+                  >
+                    <Copy size={14} /> Copy invite message
+                  </button>
+                  <button
+                    type="button"
+                    className="quiet-button note-btn"
+                    onClick={() => {
+                      const target = members[members.length - 1]?.email;
+                      if (target) sendSupabaseSignInLink(target);
+                    }}
+                  >
+                    <Send size={14} /> Send login link
+                  </button>
+                </div>
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {notesDeleteStep > 0 && current && noteToDelete && (
+        <div
+          className="dialog-backdrop"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !notesSaving) {
+              setNotesDeleteStep(0);
+              setNoteToDelete(null);
+            }
+          }}
+        >
+          <section
+            className="confirm-dialog"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="delete-notes-heading"
+          >
+            <div className="dialog-head">
+              <div className="confirm-title-wrap">
+                <span className="confirm-icon">
+                  <AlertTriangle size={18} />
+                </span>
+                <div>
+                  <span className="small-kicker">
+                    CONFIRM DELETE · STEP {notesDeleteStep} OF 2
+                  </span>
+                  <h2 id="delete-notes-heading">
+                    {notesDeleteStep === 1
+                      ? 'Delete this note?'
+                      : 'Are you completely sure?'}
+                  </h2>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="icon-button"
+                disabled={notesSaving}
+                onClick={() => {
+                  setNotesDeleteStep(0);
+                  setNoteToDelete(null);
+                }}
+                aria-label="Close"
+              >
+                <X size={19} />
+              </button>
+            </div>
+            <p className="confirm-copy">
+              {notesDeleteStep === 1
+                ? `This will remove the note written by ${noteToDelete.author_name || 'this member'} in "${current.name}". Do you want to continue?`
+                : 'Second confirmation: deleting this note is permanent and cannot be undone.'}
+            </p>
+            <div className="confirm-actions">
+              <button
+                type="button"
+                className="quiet-button"
+                disabled={notesSaving}
+                onClick={() => {
+                  setNotesDeleteStep(0);
+                  setNoteToDelete(null);
+                }}
+              >
+                Cancel
+              </button>
+              {notesDeleteStep === 1 ? (
+                <button
+                  type="button"
+                  className="danger-solid-button"
+                  onClick={() => setNotesDeleteStep(2)}
+                >
+                  <Trash2 size={15} /> Yes, continue
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="danger-solid-button"
+                  disabled={notesSaving}
+                  onClick={confirmDeleteNote}
+                >
+                  <Check size={15} /> {notesSaving ? 'Deleting…' : 'Confirm delete note'}
+                </button>
+              )}
+            </div>
+          </section>
+        </div>
+      )}
+      {newHackathonOpen && (
+        <div
+          className="dialog-backdrop"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !newHackathonSaving) {
+              setNewHackathonOpen(false);
+            }
+          }}
+        >
+          <section
+            className="confirm-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="new-hackathon-heading"
+          >
+            <div className="dialog-head">
+              <div>
+                <span className="small-kicker">NEW WORKSPACE</span>
+                <h2 id="new-hackathon-heading">Create a hackathon</h2>
+              </div>
+              <button
+                type="button"
+                className="icon-button"
+                disabled={newHackathonSaving}
+                onClick={() => setNewHackathonOpen(false)}
+                aria-label="Close"
+              >
+                <X size={19} />
+              </button>
+            </div>
+            <form className="new-hackathon-form" onSubmit={submitNewWorkspace}>
+              <label>
+                Hackathon name
+                <input
+                  autoFocus
+                  type="text"
+                  required
+                  placeholder="e.g. HackCrypt 2027"
+                  value={newHackathonName}
+                  onChange={(e) => setNewHackathonName(e.target.value)}
+                />
+              </label>
+              <label>
+                Deadline (optional)
+                <input
+                  type="date"
+                  value={newHackathonDeadline}
+                  onChange={(e) => setNewHackathonDeadline(e.target.value)}
+                />
+              </label>
+              <div className="confirm-actions">
+                <button
+                  type="button"
+                  className="quiet-button"
+                  disabled={newHackathonSaving}
+                  onClick={() => setNewHackathonOpen(false)}
+                >
+                  Cancel
+                </button>
+                <button className="main-button" disabled={newHackathonSaving}>
+                  <Plus size={15} /> {newHackathonSaving ? 'Creating…' : 'Create hackathon'}
+                </button>
+              </div>
+            </form>
           </section>
         </div>
       )}
