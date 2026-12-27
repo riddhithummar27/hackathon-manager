@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
   CalendarDays,
   Check,
   Clock3,
@@ -10,11 +12,13 @@ import {
   FileText,
   Folder,
   FolderPlus,
+  LayoutGrid,
   LogOut,
   Mail,
   Pencil,
   Plus,
   Save,
+  Search,
   Send,
   Trash2,
   Upload,
@@ -119,12 +123,19 @@ function resolveUserName(user) {
   );
 }
 
+function getRouteHackathonId() {
+  const match = window.location.pathname.match(/^\/hackathons\/([^/]+)\/?$/i);
+  return match ? decodeURIComponent(match[1]) : '';
+}
+
 function App() {
   const [session, setSession] = useState(null);
   const [authReady, setAuthReady] = useState(false);
   const [recoveryMode, setRecoveryMode] = useState(false);
   const [workspaces, setWorkspaces] = useState([]);
-  const [activeId, setActiveId] = useState('');
+  const [workspacesLoaded, setWorkspacesLoaded] = useState(false);
+  const [activeId, setActiveId] = useState(getRouteHackathonId);
+  const [searchQuery, setSearchQuery] = useState('');
   const [folders, setFolders] = useState([]);
   const [folderId, setFolderId] = useState('');
   const [files, setFiles] = useState([]);
@@ -159,7 +170,7 @@ function App() {
   const fileInputRef = useRef(null);
   const editNoteInputRef = useRef(null);
 
-  const current = workspaces.find((item) => item.id === activeId) || workspaces[0];
+  const current = activeId ? workspaces.find((item) => item.id === activeId) || null : null;
   const isOwner = current?.user_id === session?.user?.id;
   const canEdit =
     isOwner ||
@@ -197,6 +208,14 @@ function App() {
   }, []);
 
   useEffect(() => {
+    const onPopState = () => {
+      setActiveId(getRouteHackathonId());
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  useEffect(() => {
     if (!authReady || !supabase) return;
     const path = window.location.pathname.toLowerCase();
     const isAuth = path === '/auth' || path === '/login' || path === '/signup';
@@ -207,30 +226,54 @@ function App() {
       window.location.hash.includes('error=');
 
     if (session && !recoveryMode && (isAuth || hasAuthCallback)) {
-      window.history.replaceState({}, '', '/');
+      const target = activeId ? `/hackathons/${encodeURIComponent(activeId)}` : '/';
+      window.history.replaceState({}, '', target);
     } else if ((!session || recoveryMode) && !isAuth && !hasAuthCallback) {
       window.history.replaceState({}, '', '/auth');
     }
-  }, [authReady, session, recoveryMode]);
+  }, [authReady, session, recoveryMode, activeId]);
 
   useEffect(() => {
     if (!session?.user) {
       setWorkspaces([]);
-      setActiveId('');
+      setWorkspacesLoaded(false);
       return;
     }
     let alive = true;
+    setWorkspacesLoaded(false);
     getHackathons()
       .then((rows) => {
         if (!alive) return;
         setWorkspaces(rows);
-        setActiveId((old) => (rows.some((item) => item.id === old) ? old : rows[0]?.id || ''));
+        setWorkspacesLoaded(true);
       })
-      .catch((e) => setError(`Could not load your workspace: ${e.message}`));
+      .catch((e) => {
+        if (alive) setWorkspacesLoaded(true);
+        setError(`Could not load your workspace: ${e.message}`);
+      });
     return () => {
       alive = false;
     };
   }, [session]);
+
+  function openAllHackathons() {
+    setActiveId('');
+    if (window.location.pathname !== '/') {
+      window.history.pushState({}, '', '/');
+    }
+  }
+
+  function openHackathon(id) {
+    if (!id) {
+      openAllHackathons();
+      return;
+    }
+    setActiveId(id);
+    const target = `/hackathons/${encodeURIComponent(id)}`;
+    if (window.location.pathname !== target) {
+      window.history.pushState({}, '', target);
+    }
+  }
 
   function touchLastEdited(hackathonId) {
     if (!hackathonId) return;
@@ -450,7 +493,7 @@ function App() {
         links: [],
       });
       setWorkspaces((rows) => [item, ...rows]);
-      setActiveId(item.id);
+      openHackathon(item.id);
       setNewHackathonOpen(false);
       setMessage('Workspace created');
     } catch (err) {
@@ -658,7 +701,7 @@ function App() {
       await deleteHackathon(current.id);
       const next = workspaces.filter((item) => item.id !== current.id);
       setWorkspaces(next);
-      setActiveId(next[0]?.id || '');
+      openAllHackathons();
     } catch (e) {
       setError(e.message);
     }
@@ -672,74 +715,7 @@ function App() {
         <p>
           Add your project URL and publishable key to <code>.env.local</code>, then restart the app.
         </p>
-        {newHackathonOpen && (
-        <div
-          className="dialog-backdrop"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget && !newHackathonSaving) {
-              setNewHackathonOpen(false);
-            }
-          }}
-        >
-          <section
-            className="confirm-dialog"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="new-hackathon-heading"
-          >
-            <div className="dialog-head">
-              <div>
-                <span className="small-kicker">NEW WORKSPACE</span>
-                <h2 id="new-hackathon-heading">Create a hackathon</h2>
-              </div>
-              <button
-                type="button"
-                className="icon-button"
-                disabled={newHackathonSaving}
-                onClick={() => setNewHackathonOpen(false)}
-                aria-label="Close"
-              >
-                <X size={19} />
-              </button>
-            </div>
-            <form className="new-hackathon-form" onSubmit={submitNewWorkspace}>
-              <label>
-                Hackathon name
-                <input
-                  autoFocus
-                  type="text"
-                  required
-                  placeholder="e.g. HackCrypt 2027"
-                  value={newHackathonName}
-                  onChange={(e) => setNewHackathonName(e.target.value)}
-                />
-              </label>
-              <label>
-                Deadline (optional)
-                <input
-                  type="date"
-                  value={newHackathonDeadline}
-                  onChange={(e) => setNewHackathonDeadline(e.target.value)}
-                />
-              </label>
-              <div className="confirm-actions">
-                <button
-                  type="button"
-                  className="quiet-button"
-                  disabled={newHackathonSaving}
-                  onClick={() => setNewHackathonOpen(false)}
-                >
-                  Cancel
-                </button>
-                <button className="main-button" disabled={newHackathonSaving}>
-                  <Plus size={15} /> {newHackathonSaving ? 'Creating…' : 'Create hackathon'}
-                </button>
-              </div>
-            </form>
-          </section>
-        </div>
-      )}
-    </main>
+      </main>
     );
   }
   if (!session || recoveryMode) {
@@ -754,7 +730,15 @@ function App() {
   return (
     <main className="simple-app">
       <header className="simple-topbar">
-        <a className="simple-brand" href="/" aria-label="Hackbase home">
+        <a
+          className="simple-brand"
+          href="/"
+          aria-label="Hackbase home"
+          onClick={(e) => {
+            e.preventDefault();
+            openAllHackathons();
+          }}
+        >
           <span className="brand-icon">H</span>
           <span>hackbase</span>
         </a>
@@ -789,12 +773,21 @@ function App() {
           <button className="add-workspace" onClick={addWorkspace}>
             <Plus size={16} /> New hackathon
           </button>
+          <button
+            type="button"
+            className={`workspace-item all-nav-item ${!activeId ? 'selected' : ''}`}
+            onClick={openAllHackathons}
+          >
+            <LayoutGrid size={15} />
+            <span className="workspace-item-name">All hackathons</span>
+            <span className="nav-badge">{workspaces.length}</span>
+          </button>
           <nav className="workspace-list" aria-label="Your hackathons">
             {workspaces.map((item) => (
               <button
                 key={item.id}
                 className={`workspace-item ${current?.id === item.id ? 'selected' : ''}`}
-                onClick={() => setActiveId(item.id)}
+                onClick={() => openHackathon(item.id)}
               >
                 <span className="workspace-dot" />
                 <span className="workspace-item-name">{item.name}</span>
@@ -817,17 +810,161 @@ function App() {
         </aside>
 
         <section className="simple-content">
-          {!current ? (
+          {!workspacesLoaded ? (
             <div className="welcome-card">
-              <span className="small-kicker">YOUR WORKSPACE</span>
-              <h1>Keep your hackathon work together.</h1>
-              <p>Create a workspace for notes, folders, pitch decks, and your teammates.</p>
-              <button className="main-button" onClick={addWorkspace}>
-                <Plus size={17} /> Create a hackathon
+              <span className="small-kicker">LOADING WORKSPACES</span>
+              <h1>Loading your hackathons…</h1>
+            </div>
+          ) : activeId && !current ? (
+            <div className="welcome-card">
+              <span className="small-kicker">NOT FOUND</span>
+              <h1>Hackathon not found.</h1>
+              <p>It may have been deleted or you no longer have access to this workspace.</p>
+              <button className="main-button" onClick={openAllHackathons}>
+                <ArrowLeft size={16} /> Back to all hackathons
               </button>
+            </div>
+          ) : !activeId ? (
+            <div className="overview-page">
+              <div className="overview-header">
+                <div>
+                  <span className="small-kicker">YOUR WORKSPACES</span>
+                  <h1>
+                    All hackathons <span className="overview-count">{workspaces.length}</span>
+                  </h1>
+                  <p>
+                    Click any hackathon to open its checklist, team notes, files, and deadline.
+                  </p>
+                </div>
+                <div className="overview-actions">
+                  {workspaces.length > 0 && (
+                    <div className="overview-search">
+                      <Search size={15} />
+                      <input
+                        type="search"
+                        placeholder="Search hackathons..."
+                        aria-label="Search hackathons"
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                      />
+                    </div>
+                  )}
+                  <button className="main-button" onClick={addWorkspace}>
+                    <Plus size={16} /> New hackathon
+                  </button>
+                </div>
+              </div>
+
+              {!workspaces.length ? (
+                <div className="welcome-card">
+                  <span className="small-kicker">YOUR WORKSPACE</span>
+                  <h1>Keep your hackathon work together.</h1>
+                  <p>
+                    Create a workspace for your checklist, team notes, folders, files, and
+                    deadline.
+                  </p>
+                  <button className="main-button" onClick={addWorkspace}>
+                    <Plus size={17} /> Create your first hackathon
+                  </button>
+                </div>
+              ) : (
+                <div className="overview-grid">
+                  {workspaces
+                    .filter((item) =>
+                      item.name.toLowerCase().includes(searchQuery.trim().toLowerCase())
+                    )
+                    .map((item) => {
+                      const doneCount = CHECKLIST_ITEMS.filter(
+                        (m) => item.milestones?.[m.key]
+                      ).length;
+                      const roleLabel =
+                        item.user_id === session.user.id
+                          ? 'Owner'
+                          : item.access_role || 'Collaborator';
+                      return (
+                        <article
+                          key={item.id}
+                          className="overview-card"
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => openHackathon(item.id)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              openHackathon(item.id);
+                            }
+                          }}
+                        >
+                          <div className="overview-card-top">
+                            <span className="role-pill">{roleLabel}</span>
+                            {item.deadline ? (
+                              <span className="overview-deadline">
+                                <CalendarDays size={12} /> {formatDeadline(item.deadline)}
+                              </span>
+                            ) : (
+                              <span className="overview-no-deadline">No deadline</span>
+                            )}
+                          </div>
+
+                          <h2 className="overview-card-title">{item.name}</h2>
+
+                          <div className="overview-checklist">
+                            <div className="overview-checklist-meta">
+                              <span>Checklist</span>
+                              <b>
+                                {doneCount}/{CHECKLIST_ITEMS.length}
+                              </b>
+                            </div>
+                            <div className="overview-chips">
+                              {CHECKLIST_ITEMS.map((m) => {
+                                const done = Boolean(item.milestones?.[m.key]);
+                                return (
+                                  <span
+                                    key={m.key}
+                                    className={`overview-chip ${done ? 'is-done' : ''}`}
+                                  >
+                                    {done && <Check size={10} />}
+                                    {m.label}
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          </div>
+
+                          <div className="overview-card-foot">
+                            <small>
+                              <Clock3 size={12} />{' '}
+                              {formatLastEdited(item.updated_at || item.created_at)}
+                            </small>
+                            <span className="overview-open">
+                              Open <ArrowRight size={14} />
+                            </span>
+                          </div>
+                        </article>
+                      );
+                    })}
+
+                  <button type="button" className="overview-add-card" onClick={addWorkspace}>
+                    <span className="overview-add-icon">
+                      <Plus size={20} />
+                    </span>
+                    <b>New hackathon</b>
+                    <small>Start tracking a new event</small>
+                  </button>
+                </div>
+              )}
             </div>
           ) : (
             <>
+              <div className="detail-crumb-row">
+                <button
+                  type="button"
+                  className="back-to-all"
+                  onClick={openAllHackathons}
+                >
+                  <ArrowLeft size={14} /> All hackathons
+                </button>
+              </div>
               <div className="workspace-header">
                 <div className="workspace-title-block">
                   <span className="small-kicker">HACKATHON WORKSPACE</span>
