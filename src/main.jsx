@@ -1314,7 +1314,7 @@ function App() {
                   Teammate name
                   <input
                     type="text"
-                    placeholder="e.g. Misari"
+                    placeholder="e.g. Riddhi"
                     value={inviteName}
                     onChange={(e) => setInviteName(e.target.value)}
                   />
