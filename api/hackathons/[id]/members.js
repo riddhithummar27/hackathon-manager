@@ -1,3 +1,4 @@
+import nodemailer from 'nodemailer';
 import { logActivity } from '../../_lib/activity.js';
 import {
   errorJson,
@@ -74,7 +75,47 @@ function buildInviteEmailPayload({
     subject
   )}&body=${encodeURIComponent(text)}`;
 
-  return { subject, text, html, mailtoUrl, loginUrl };
+  const gmailComposeUrl = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(
+    toEmail
+  )}&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(text)}`;
+
+  return { subject, text, html, mailtoUrl, gmailComposeUrl, loginUrl };
+}
+
+async function sendSmtpInvite({ toEmail, inviterName, inviterEmail, subject, html, text }) {
+  const user = process.env.SMTP_USER || process.env.GMAIL_USER;
+  const pass = process.env.SMTP_PASS || process.env.GMAIL_APP_PASSWORD;
+  if (!user || !pass) {
+    return null;
+  }
+
+  const host = process.env.SMTP_HOST || 'smtp.gmail.com';
+  const port = Number(process.env.SMTP_PORT || 465);
+  const transporter = nodemailer.createTransport({
+    host,
+    port,
+    secure: port === 465,
+    auth: { user, pass },
+  });
+
+  try {
+    const info = await transporter.sendMail({
+      from: `"${inviterName.replace(/"/g, '')} via Hackbase" <${user}>`,
+      to: toEmail,
+      replyTo: inviterEmail,
+      subject,
+      text,
+      html,
+    });
+    return { sent: true, provider: 'smtp', id: info.messageId || null };
+  } catch (err) {
+    console.error('[SMTP invite failed]', err);
+    return {
+      sent: false,
+      provider: 'manual',
+      error: err?.message || 'SMTP send failed.',
+    };
+  }
 }
 
 async function sendResendInvite({ toEmail, inviterName, inviterEmail, subject, html, text }) {
@@ -217,17 +258,19 @@ export async function POST(request, context) {
     let delivery = {
       requested: sendEmail,
       sent: false,
-      provider: 'mailto',
+      provider: 'manual',
+      toEmail: email,
       inviterEmail,
       inviterName,
       mailtoUrl: emailPayload.mailtoUrl,
+      gmailComposeUrl: emailPayload.gmailComposeUrl,
       subject: emailPayload.subject,
       inviteText: emailPayload.text,
       loginUrl: emailPayload.loginUrl,
     };
 
     if (sendEmail) {
-      const resendResult = await sendResendInvite({
+      const smtpResult = await sendSmtpInvite({
         toEmail: email,
         inviterName,
         inviterEmail,
@@ -235,7 +278,19 @@ export async function POST(request, context) {
         html: emailPayload.html,
         text: emailPayload.text,
       });
-      delivery = { ...delivery, ...resendResult };
+      if (smtpResult) {
+        delivery = { ...delivery, ...smtpResult };
+      } else {
+        const resendResult = await sendResendInvite({
+          toEmail: email,
+          inviterName,
+          inviterEmail,
+          subject: emailPayload.subject,
+          html: emailPayload.html,
+          text: emailPayload.text,
+        });
+        delivery = { ...delivery, ...resendResult };
+      }
     }
 
     await logActivity(supabase, {

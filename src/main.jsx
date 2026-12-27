@@ -580,10 +580,10 @@ function App() {
       setInviteDelivery(delivery || null);
 
       if (delivery?.sent) {
-        setMessage(`Invited ${member.name || member.email} & sent email from ${delivery.inviterEmail}`);
+        setMessage(`Invite email sent to ${member.email} (from ${delivery.inviterEmail})`);
       } else if (delivery?.requested) {
         setMessage(
-          `Added ${member.name || member.email}. Use the mail button below to send from ${delivery.inviterEmail}.`
+          `Access added for ${member.email}. Click "Send via Gmail" in the dialog to deliver the email.`
         );
       } else {
         setMessage(`Added ${member.name || member.email} as ${member.role}`);
@@ -1366,34 +1366,46 @@ function App() {
             )}
 
             {inviteDelivery && (
-              <div className="invite-delivery-box">
+              <div className={`invite-delivery-box ${inviteDelivery.sent ? '' : 'is-manual'}`}>
                 <div className="delivery-status">
-                  <Check size={15} />
+                  {inviteDelivery.sent ? <Check size={15} /> : <Mail size={15} />}
                   <span>
                     {inviteDelivery.sent
-                      ? `Email sent automatically via ${inviteDelivery.provider} (Reply-To: ${inviteDelivery.inviterEmail}).`
-                      : `Access granted! Send the invite directly from ${inviteDelivery.inviterEmail}:`}
+                      ? `Invite email sent to ${inviteDelivery.toEmail} via ${inviteDelivery.provider} (Reply-To: ${inviteDelivery.inviterEmail}).`
+                      : `Access granted to ${inviteDelivery.toEmail}. Automatic server email is not configured yet—send directly via Gmail from ${inviteDelivery.inviterEmail}:`}
                   </span>
                 </div>
+                {inviteDelivery.error && (
+                  <small className="delivery-error">{inviteDelivery.error}</small>
+                )}
                 <div className="delivery-actions">
                   <a
                     className="main-button note-btn"
+                    href={inviteDelivery.gmailComposeUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    <Mail size={14} /> Send via Gmail
+                  </a>
+                  <a
+                    className="quiet-button note-btn"
                     href={inviteDelivery.mailtoUrl}
                   >
-                    <Mail size={14} /> Open email ({inviteDelivery.inviterEmail})
+                    <Mail size={14} /> Open Mail App
                   </a>
                   <button
                     type="button"
                     className="quiet-button note-btn"
                     onClick={() => copyInviteDetails(inviteDelivery)}
                   >
-                    <Copy size={14} /> Copy invite message
+                    <Copy size={14} /> Copy invite
                   </button>
                   <button
                     type="button"
                     className="quiet-button note-btn"
                     onClick={() => {
-                      const target = members[members.length - 1]?.email;
+                      const target =
+                        inviteDelivery.toEmail || members[members.length - 1]?.email;
                       if (target) sendSupabaseSignInLink(target);
                     }}
                   >

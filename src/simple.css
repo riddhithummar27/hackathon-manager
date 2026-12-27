@@ -105,3 +105,7 @@
 @media(max-width:760px){.workspace-title-row{gap:8px}.workspace-title-row .workspace-title{width:100%}}
 
 .last-edited-bar{display:inline-flex;align-items:center;gap:7px;margin-top:16px;padding:7px 12px;border-radius:8px;background:#f2f3ee;color:#687066;font-size:12px}
+
+.invite-delivery-box.is-manual{border-color:#e8dcb5;background:#fffdf4}
+.invite-delivery-box.is-manual .delivery-status{color:#5e4a14}
+.delivery-error{font-size:11px;color:#a54138}
