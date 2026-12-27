@@ -46,7 +46,10 @@ export async function GET(request, context) {
             .from(FILES_BUCKET)
             .createSignedUrl(path, 60 * 30);
           if (signedError) throw signedError;
-          const originalName = item.name.replace(/^[0-9a-f-]+-/i, '');
+          const originalName = item.name.replace(
+            /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-/i,
+            ''
+          );
           return {
             path,
             name: originalName.replace(/_/g, ' '),
@@ -161,7 +164,10 @@ export async function DELETE(request, context) {
     const displayName = filePath
       .split('/')
       .pop()
-      ?.replace(/^[0-9a-f-]+-/i, '')
+      ?.replace(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-/i,
+        ''
+      )
       .replace(/_/g, ' ');
 
     await logActivity(supabase, {

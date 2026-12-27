@@ -1,5 +1,13 @@
 import { logActivity } from '../_lib/activity.js';
-import { errorJson, json, mapSupabaseError, readJson, requireAuth } from '../_lib/supabase.js';
+import {
+  errorJson,
+  json,
+  mapSupabaseError,
+  normalizeMilestones,
+  parseDeadline,
+  readJson,
+  requireAuth,
+} from '../_lib/supabase.js';
 
 export async function GET(request) {
   const auth = await requireAuth(request);
@@ -31,6 +39,7 @@ export async function GET(request) {
 
     const enriched = workspaces.map((item) => ({
       ...item,
+      milestones: normalizeMilestones(item.milestones),
       access_role:
         item.user_id === user.id ? 'owner' : membershipMap.get(item.id) || 'viewer',
     }));
@@ -61,6 +70,10 @@ export async function POST(request) {
     const status = ['Planning', 'In progress', 'Completed'].includes(body?.status)
       ? body.status
       : 'Planning';
+    const deadlineCheck = parseDeadline(body?.deadline);
+    if (!deadlineCheck.valid) {
+      return errorJson('Invalid deadline date. Expected YYYY-MM-DD.', 400);
+    }
 
     const { data, error } = await supabase
       .from('hackathons')
@@ -69,12 +82,14 @@ export async function POST(request) {
         user_id: user.id,
         name,
         status,
+        deadline: deadlineCheck.value,
         location: String(body?.location || '').trim(),
         team: String(body?.team || '').trim(),
         idea: String(body?.idea || '').trim(),
         notes: String(body?.notes || ''),
         links: Array.isArray(body?.links) ? body.links : [],
         color: String(body?.color || 'lavender'),
+        milestones: normalizeMilestones(body?.milestones),
       })
       .select()
       .single();
@@ -103,7 +118,16 @@ export async function POST(request) {
       summary: `Created workspace "${data.name}"`,
     });
 
-    return json({ hackathon: { ...data, access_role: 'owner' } }, 201);
+    return json(
+      {
+        hackathon: {
+          ...data,
+          milestones: normalizeMilestones(data.milestones),
+          access_role: 'owner',
+        },
+      },
+      201
+    );
   } catch (err) {
     console.error('[POST /api/hackathons]', err);
     return errorJson(err?.message || 'Failed to create workspace.', 500);

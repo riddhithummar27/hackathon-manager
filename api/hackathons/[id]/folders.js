@@ -12,7 +12,7 @@ import {
 export async function GET(request, context) {
   const auth = await requireAuth(request);
   if (auth.response) return auth.response;
-  const { supabase } = auth;
+  const { supabase, user } = auth;
   const hackathonId = getHackathonId(request, context);
   if (!hackathonId) return errorJson('Workspace ID is required.', 400);
 
@@ -27,7 +27,20 @@ export async function GET(request, context) {
       console.error('[GET /api/hackathons/:id/folders]', error);
       return errorJson(error.message, mapSupabaseError(error));
     }
-    return json({ folders: data || [] });
+
+    const folders = data || [];
+    if (!folders.length) {
+      const { data: created, error: createErr } = await supabase
+        .from('hackathon_folders')
+        .insert({ hackathon_id: hackathonId, name: 'General', created_by: user.id })
+        .select('id,name,created_at')
+        .single();
+      if (!createErr && created) {
+        return json({ folders: [created] });
+      }
+    }
+
+    return json({ folders });
   } catch (err) {
     console.error('[GET /api/hackathons/:id/folders]', err);
     return errorJson(err?.message || 'Failed to load folders.', 500);

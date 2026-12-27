@@ -3,8 +3,12 @@ import {
   errorJson,
   FILES_BUCKET,
   getHackathonId,
+  getUserDisplayName,
   json,
   mapSupabaseError,
+  MILESTONE_KEYS,
+  normalizeMilestones,
+  parseDeadline,
   readJson,
   requireAuth,
 } from '../../_lib/supabase.js';
@@ -40,7 +44,7 @@ export async function GET(request, context) {
     }
 
     return json({
-      hackathon,
+      hackathon: { ...hackathon, milestones: normalizeMilestones(hackathon.milestones) },
       folders: folders || [],
       members: members || [],
       activity,
@@ -88,6 +92,19 @@ export async function PATCH(request, context) {
       }
       patch.status = body.status;
     }
+    if (body.milestones !== undefined) {
+      if (!body.milestones || typeof body.milestones !== 'object' || Array.isArray(body.milestones)) {
+        return errorJson('Milestones must be an object.', 400);
+      }
+      patch.milestones = normalizeMilestones(body.milestones);
+    }
+    if (body.deadline !== undefined) {
+      const deadlineCheck = parseDeadline(body.deadline);
+      if (!deadlineCheck.valid) {
+        return errorJson('Invalid deadline date. Expected YYYY-MM-DD.', 400);
+      }
+      patch.deadline = deadlineCheck.value;
+    }
 
     if (!Object.keys(patch).length) {
       return errorJson('No valid fields provided for update.', 400);
@@ -110,18 +127,37 @@ export async function PATCH(request, context) {
         hackathonId,
         user,
         action: 'workspace.renamed',
-        summary: `Renamed workspace to "${patch.name}"`,
+        summary: `${getUserDisplayName(user)} renamed workspace to "${patch.name}"`,
+      });
+    } else if (patch.milestones) {
+      const doneLabels = MILESTONE_KEYS.filter((m) => patch.milestones[m.key]).map((m) => m.label);
+      await logActivity(supabase, {
+        hackathonId,
+        user,
+        action: 'milestones.updated',
+        summary: doneLabels.length
+          ? `${getUserDisplayName(user)} updated checklist (${doneLabels.join(', ')})`
+          : `${getUserDisplayName(user)} cleared checklist items`,
+      });
+    } else if (patch.deadline !== undefined) {
+      await logActivity(supabase, {
+        hackathonId,
+        user,
+        action: 'deadline.updated',
+        summary: patch.deadline
+          ? `${getUserDisplayName(user)} set deadline to ${patch.deadline}`
+          : `${getUserDisplayName(user)} cleared deadline`,
       });
     } else if (patch.notes !== undefined) {
       await logActivity(supabase, {
         hackathonId,
         user,
         action: 'notes.updated',
-        summary: 'Updated workspace notes',
+        summary: `${getUserDisplayName(user)} updated workspace notes`,
       });
     }
 
-    return json({ hackathon: data });
+    return json({ hackathon: { ...data, milestones: normalizeMilestones(data.milestones) } });
   } catch (err) {
     console.error('[PATCH /api/hackathons/:id]', err);
     return errorJson(err?.message || 'Failed to update workspace.', 500);

@@ -2,6 +2,45 @@ import { createClient } from '@supabase/supabase-js';
 
 export const FILES_BUCKET = 'hackathon-files';
 
+export const MILESTONE_KEYS = [
+  { key: 'ps_done', label: 'PS Done' },
+  { key: 'registration_done', label: 'Registration Done' },
+  { key: 'ppt_submitted', label: 'PPT Submitted' },
+  { key: 'result_announced', label: 'Result Announced' },
+];
+
+export const DEFAULT_MILESTONES = {
+  ps_done: false,
+  registration_done: false,
+  ppt_submitted: false,
+  result_announced: false,
+};
+
+export function normalizeMilestones(input) {
+  const src = input && typeof input === 'object' ? input : {};
+  return {
+    ps_done: Boolean(src.ps_done),
+    registration_done: Boolean(src.registration_done),
+    ppt_submitted: Boolean(src.ppt_submitted),
+    result_announced: Boolean(src.result_announced),
+  };
+}
+
+export function parseDeadline(value) {
+  if (value === null || value === undefined || value === '') {
+    return { valid: true, value: null };
+  }
+  const str = String(value).trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(str)) {
+    return { valid: false, value: null };
+  }
+  const parsed = new Date(`${str}T12:00:00Z`);
+  if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== str) {
+    return { valid: false, value: null };
+  }
+  return { valid: true, value: str };
+}
+
 export function getSupabaseConfig() {
   const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
   const anonKey =
@@ -65,17 +104,32 @@ export async function requireAuth(request) {
     return { response: errorJson('Missing bearer authorization token.', 401) };
   }
 
-  const supabase = createClient(url, anonKey, {
+  const authClient = createClient(url, anonKey, {
     auth: { persistSession: false, autoRefreshToken: false },
-    global: { headers: { Authorization: `Bearer ${token}` } },
   });
 
-  const { data, error } = await supabase.auth.getUser(token);
+  const { data, error } = await authClient.auth.getUser(token);
   if (error || !data?.user) {
     return { response: errorJson(error?.message || 'Invalid or expired session.', 401) };
   }
 
+  const supabase = createClient(url, anonKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+    accessToken: async () => token,
+  });
+
   return { supabase, user: data.user, token };
+}
+
+export function getUserDisplayName(user) {
+  const meta = user?.user_metadata || {};
+  const candidate =
+    meta.full_name ||
+    meta.name ||
+    meta.user_name ||
+    (user?.email ? user.email.split('@')[0] : '') ||
+    'Member';
+  return String(candidate).trim();
 }
 
 export function createAdminClient() {

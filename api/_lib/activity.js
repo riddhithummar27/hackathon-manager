@@ -1,16 +1,23 @@
+import { getUserDisplayName } from './supabase.js';
+
 export async function logActivity(supabase, { hackathonId, user, action, summary, metadata = {} }) {
   try {
+    const actorName = getUserDisplayName(user);
     const { error } = await supabase.from('hackathon_activity').insert({
       hackathon_id: hackathonId,
       actor_id: user.id,
       actor_email: (user.email || '').toLowerCase(),
       action,
       summary,
-      metadata,
+      metadata: { ...metadata, actor_name: actorName },
     });
     if (error && !isMissingActivityTable(error)) {
       console.error('[activity] insert failed:', error.message);
     }
+    await supabase
+      .from('hackathons')
+      .update({ updated_at: new Date().toISOString() })
+      .eq('id', hackathonId);
   } catch (err) {
     console.error('[activity] unexpected error:', err);
   }
