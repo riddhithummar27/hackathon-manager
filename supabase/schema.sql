@@ -148,7 +148,14 @@ drop policy if exists "Users can delete their hackathons" on public.hackathons;
 drop policy if exists "hackathons_select_owner_or_collaborator" on public.hackathons;
 create policy "hackathons_select_owner_or_collaborator"
   on public.hackathons for select to authenticated
-  using (public.is_hackathon_member(id));
+  using (
+    user_id = (select auth.uid())
+    or exists (
+      select 1 from public.hackathon_members m
+      where m.hackathon_id = hackathons.id
+        and m.email = lower(coalesce((select auth.jwt()->>'email'), ''))
+    )
+  );
 
 drop policy if exists "hackathons_insert_owner" on public.hackathons;
 create policy "hackathons_insert_owner"
@@ -262,3 +269,105 @@ create policy "hackathon_files_delete_editor"
     bucket_id = 'hackathon-files'
     and public.can_edit_hackathon((storage.foldername(name))[1])
   );
+
+-- Backfill a default General folder for any existing workspace that has none.
+insert into public.hackathon_folders (hackathon_id, name, created_by)
+select h.id, 'General', h.user_id
+from public.hackathons h
+where not exists (
+  select 1 from public.hackathon_folders f where f.hackathon_id = h.id
+)
+on conflict do nothing;
+
+
+-- Collaborator display names, inviter email, and attributed team notes.
+alter table public.hackathon_members add column if not exists name text not null default '';
+alter table public.hackathon_members add column if not exists invited_by_email text not null default '';
+
+create table if not exists public.hackathon_notes (
+  id uuid primary key default gen_random_uuid(),
+  hackathon_id text not null references public.hackathons(id) on delete cascade,
+  author_id uuid not null references auth.users(id) on delete cascade,
+  author_name text not null,
+  author_email text not null default '',
+  updated_by_name text not null default '',
+  updated_by_email text not null default '',
+  content text not null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists hackathon_notes_hackathon_created_idx
+  on public.hackathon_notes (hackathon_id, created_at desc);
+
+create or replace function public.set_hackathon_notes_updated_at()
+returns trigger
+language plpgsql
+as $$
+begin
+  new.updated_at = now();
+  return new;
+end;
+$$;
+
+drop trigger if exists hackathon_notes_set_updated_at on public.hackathon_notes;
+create trigger hackathon_notes_set_updated_at
+  before update on public.hackathon_notes
+  for each row execute function public.set_hackathon_notes_updated_at();
+
+alter table public.hackathon_notes enable row level security;
+grant select, insert, update, delete on public.hackathon_notes to authenticated;
+
+drop policy if exists "hackathon_notes_select_member" on public.hackathon_notes;
+create policy "hackathon_notes_select_member"
+  on public.hackathon_notes for select to authenticated
+  using (public.is_hackathon_member(hackathon_id));
+
+drop policy if exists "hackathon_notes_insert_editor" on public.hackathon_notes;
+create policy "hackathon_notes_insert_editor"
+  on public.hackathon_notes for insert to authenticated
+  with check (
+    author_id = (select auth.uid())
+    and public.can_edit_hackathon(hackathon_id)
+  );
+
+drop policy if exists "hackathon_notes_update_editor" on public.hackathon_notes;
+create policy "hackathon_notes_update_editor"
+  on public.hackathon_notes for update to authenticated
+  using (public.can_edit_hackathon(hackathon_id))
+  with check (public.can_edit_hackathon(hackathon_id));
+
+drop policy if exists "hackathon_notes_delete_editor" on public.hackathon_notes;
+create policy "hackathon_notes_delete_editor"
+  on public.hackathon_notes for delete to authenticated
+  using (public.can_edit_hackathon(hackathon_id));
+
+-- Backfill legacy single-string notes into attributed notes once.
+insert into public.hackathon_notes (hackathon_id, author_id, author_name, author_email, content, created_at, updated_at)
+select
+  h.id,
+  h.user_id,
+  coalesce(
+    nullif(trim(u.raw_user_meta_data->>'full_name'), ''),
+    nullif(trim(u.raw_user_meta_data->>'name'), ''),
+    nullif(trim(u.raw_user_meta_data->>'user_name'), ''),
+    split_part(coalesce(u.email, 'Owner'), '@', 1)
+  ),
+  coalesce(u.email, ''),
+  h.notes,
+  h.created_at,
+  h.updated_at
+from public.hackathons h
+join auth.users u on u.id = h.user_id
+where trim(coalesce(h.notes, '')) <> ''
+  and not exists (
+    select 1 from public.hackathon_notes n where n.hackathon_id = h.id
+  );
+
+
+-- Per-hackathon 4-step milestone checklist.
+alter table public.hackathons
+  add column if not exists milestones jsonb not null default '{"ps_done":false,"registration_done":false,"ppt_submitted":false,"result_announced":false}'::jsonb;
+
+-- Single deadline date per hackathon.
+alter table public.hackathons add column if not exists deadline date;
