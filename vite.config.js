@@ -14,7 +14,15 @@ function matchApiRoute(pathname) {
   if (segments.length === 2 && segments[0] === 'hackathons' && segments[1] === 'join') {
     return { file: path.join(apiRoot, 'hackathons', 'join.js'), params: {} };
   }
-  if (segments[0] === 'hackathons' || segments[0] === 'teams') {
+  if (segments[0] === 'teams') {
+    if (segments.length === 1) {
+      return { file: path.join(apiRoot, 'teams', 'index.js'), params: {} };
+    }
+    if (segments.length === 2) {
+      return { file: path.join(apiRoot, 'teams', '[id].js'), params: { id: segments[1] } };
+    }
+  }
+  if (segments[0] === 'hackathons') {
     const resource = segments[0];
     if (segments.length === 1) {
       return { file: path.join(apiRoot, resource, 'index.js'), params: {} };
