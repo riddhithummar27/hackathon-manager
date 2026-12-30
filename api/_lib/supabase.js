@@ -98,13 +98,22 @@ export async function readJson(request) {
   }
 }
 
-export function getHackathonId(request, context) {
+export function getResourceId(request, context, prefix) {
   if (context?.params?.id) {
     return decodeURIComponent(context.params.id);
   }
   const pathname = new URL(request.url).pathname;
-  const match = pathname.match(/^\/api\/hackathons\/([^/]+)/);
+  const escaped = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = pathname.match(new RegExp(`^${escaped}/([^/]+)`));
   return match ? decodeURIComponent(match[1]) : '';
+}
+
+export function getHackathonId(request, context) {
+  return getResourceId(request, context, '/api/hackathons');
+}
+
+export function getTeamId(request, context) {
+  return getResourceId(request, context, '/api/teams');
 }
 
 export function mapSupabaseError(error, fallback = 'Database operation failed') {

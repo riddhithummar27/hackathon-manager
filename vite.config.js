@@ -11,20 +11,22 @@ function matchApiRoute(pathname) {
   if (segments.length === 1 && segments[0] === 'health') {
     return { file: path.join(apiRoot, 'health.js'), params: {} };
   }
-  if (segments.length === 1 && segments[0] === 'hackathons') {
-    return { file: path.join(apiRoot, 'hackathons', 'index.js'), params: {} };
-  }
   if (segments.length === 2 && segments[0] === 'hackathons' && segments[1] === 'join') {
     return { file: path.join(apiRoot, 'hackathons', 'join.js'), params: {} };
   }
-  if (segments.length === 2 && segments[0] === 'hackathons') {
-    return { file: path.join(apiRoot, 'hackathons', '[id]', 'index.js'), params: { id: segments[1] } };
-  }
-  if (segments.length === 3 && segments[0] === 'hackathons') {
-    const sub = segments[2];
-    const target = path.join(apiRoot, 'hackathons', '[id]', `${sub}.js`);
-    if (fs.existsSync(target)) {
-      return { file: target, params: { id: segments[1] } };
+  if (segments[0] === 'hackathons' || segments[0] === 'teams') {
+    const resource = segments[0];
+    if (segments.length === 1) {
+      return { file: path.join(apiRoot, resource, 'index.js'), params: {} };
+    }
+    if (segments.length === 2) {
+      return { file: path.join(apiRoot, resource, '[id]', 'index.js'), params: { id: segments[1] } };
+    }
+    if (segments.length === 3) {
+      const target = path.join(apiRoot, resource, '[id]', `${segments[2]}.js`);
+      if (fs.existsSync(target)) {
+        return { file: target, params: { id: segments[1] } };
+      }
     }
   }
   return null;

@@ -1,11 +1,9 @@
-import { logActivity } from '../_lib/activity.js';
+import { createHackathonRecord } from '../_lib/hackathons.js';
 import {
   errorJson,
-  generateJoinCode,
   json,
   mapSupabaseError,
   normalizeMilestones,
-  parseDeadline,
   readJson,
   requireAuth,
 } from '../_lib/supabase.js';
@@ -27,20 +25,66 @@ export async function GET(request) {
     }
 
     const workspaces = data || [];
-    let membershipMap = new Map();
-    if (workspaces.length && user.email) {
-      const { data: memberships } = await supabase
-        .from('hackathon_members')
-        .select('hackathon_id,role')
-        .eq('email', user.email.toLowerCase());
-      for (const m of memberships || []) {
+    const workspaceIds = workspaces.map((item) => item.id);
+    const membershipMap = new Map();
+    const teamsByHackathon = new Map();
+
+    if (workspaceIds.length) {
+      const userEmail = (user.email || '').toLowerCase();
+      const [{ data: directMemberships }, { data: teamLinks }] = await Promise.all([
+        userEmail
+          ? supabase
+              .from('hackathon_members')
+              .select('hackathon_id,role')
+              .eq('email', userEmail)
+          : Promise.resolve({ data: [] }),
+        supabase
+          .from('team_hackathons')
+          .select('hackathon_id,team_id,teams(id,name,owner_id)')
+          .in('hackathon_id', workspaceIds),
+      ]);
+
+      for (const m of directMemberships || []) {
         membershipMap.set(m.hackathon_id, m.role);
+      }
+
+      const linkedTeamIds = Array.from(
+        new Set((teamLinks || []).map((row) => row.team_id).filter(Boolean))
+      );
+      const teamRoleMap = new Map();
+      if (linkedTeamIds.length && userEmail) {
+        const { data: teamMemberships } = await supabase
+          .from('team_members')
+          .select('team_id,role')
+          .in('team_id', linkedTeamIds)
+          .eq('email', userEmail);
+        for (const tm of teamMemberships || []) {
+          teamRoleMap.set(tm.team_id, tm.role);
+        }
+      }
+
+      for (const row of teamLinks || []) {
+        const team = row.teams;
+        if (!team) continue;
+        const list = teamsByHackathon.get(row.hackathon_id) || [];
+        if (!list.some((item) => item.id === team.id)) {
+          list.push({ id: team.id, name: team.name });
+        }
+        teamsByHackathon.set(row.hackathon_id, list);
+
+        const roleFromTeam = team.owner_id === user.id ? 'editor' : teamRoleMap.get(team.id);
+        if (roleFromTeam === 'editor') {
+          membershipMap.set(row.hackathon_id, 'editor');
+        } else if (roleFromTeam === 'viewer' && !membershipMap.has(row.hackathon_id)) {
+          membershipMap.set(row.hackathon_id, 'viewer');
+        }
       }
     }
 
     const enriched = workspaces.map((item) => ({
       ...item,
       milestones: normalizeMilestones(item.milestones),
+      teams: teamsByHackathon.get(item.id) || [],
       access_role:
         item.user_id === user.id ? 'owner' : membershipMap.get(item.id) || 'viewer',
     }));
@@ -59,84 +103,9 @@ export async function POST(request) {
 
   try {
     const body = await readJson(request);
-    const name = String(body?.name || '').trim();
-    if (!name) {
-      return errorJson('Hackathon name is required.', 400);
-    }
-    if (name.length > 120) {
-      return errorJson('Hackathon name must be 120 characters or fewer.', 400);
-    }
-
-    const id = String(body?.id || '').trim() || crypto.randomUUID();
-    const status = ['Planning', 'In progress', 'Completed'].includes(body?.status)
-      ? body.status
-      : 'Planning';
-    const deadlineCheck = parseDeadline(body?.deadline);
-    if (!deadlineCheck.valid) {
-      return errorJson('Invalid deadline date. Expected YYYY-MM-DD.', 400);
-    }
-
-    let data = null;
-    let error = null;
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      const result = await supabase
-        .from('hackathons')
-        .insert({
-          id,
-          user_id: user.id,
-          name,
-          status,
-          deadline: deadlineCheck.value,
-          join_code: generateJoinCode(),
-          location: String(body?.location || '').trim(),
-          team: String(body?.team || '').trim(),
-          idea: String(body?.idea || '').trim(),
-          notes: String(body?.notes || ''),
-          links: Array.isArray(body?.links) ? body.links : [],
-          color: String(body?.color || 'lavender'),
-          milestones: normalizeMilestones(body?.milestones),
-        })
-        .select()
-        .single();
-      data = result.data;
-      error = result.error;
-      if (!error || error.code !== '23505') break;
-    }
-
-    if (error) {
-      console.error('[POST /api/hackathons]', error);
-      return errorJson(error.message, mapSupabaseError(error));
-    }
-
-    const { error: folderError } = await supabase.from('hackathon_folders').insert({
-      hackathon_id: data.id,
-      name: 'General',
-      created_by: user.id,
-    });
-
-    if (folderError) {
-      await supabase.from('hackathons').delete().eq('id', data.id);
-      console.error('[POST /api/hackathons] default folder failed:', folderError);
-      return errorJson(folderError.message, mapSupabaseError(folderError));
-    }
-
-    await logActivity(supabase, {
-      hackathonId: data.id,
-      user,
-      action: 'workspace.created',
-      summary: `Created workspace "${data.name}"`,
-    });
-
-    return json(
-      {
-        hackathon: {
-          ...data,
-          milestones: normalizeMilestones(data.milestones),
-          access_role: 'owner',
-        },
-      },
-      201
-    );
+    const { hackathon, errorResponse } = await createHackathonRecord(supabase, user, body);
+    if (errorResponse) return errorResponse;
+    return json({ hackathon }, 201);
   } catch (err) {
     console.error('[POST /api/hackathons]', err);
     return errorJson(err?.message || 'Failed to create workspace.', 500);

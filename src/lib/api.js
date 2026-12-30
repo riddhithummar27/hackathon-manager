@@ -208,3 +208,71 @@ export async function getWorkspaceActivity(hackathonId) {
   const data = await apiFetch(`/api/hackathons/${encodeURIComponent(hackathonId)}/activity`);
   return data.activity || [];
 }
+
+export async function getTeams() {
+  const data = await apiFetch('/api/teams');
+  return data.teams || [];
+}
+
+export async function createTeam(payload) {
+  return apiFetch('/api/teams', {
+    method: 'POST',
+    body: JSON.stringify({
+      ...payload,
+      origin: window.location.origin,
+    }),
+  });
+}
+
+export async function updateTeam(teamId, patch) {
+  const data = await apiFetch(`/api/teams/${encodeURIComponent(teamId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
+  return data.team;
+}
+
+export async function deleteTeam(teamId) {
+  return apiFetch(`/api/teams/${encodeURIComponent(teamId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function addTeamMembers(teamId, payload) {
+  return apiFetch(`/api/teams/${encodeURIComponent(teamId)}/members`, {
+    method: 'POST',
+    body: JSON.stringify({
+      ...payload,
+      origin: window.location.origin,
+    }),
+  });
+}
+
+export async function updateTeamMemberRole(teamId, email, role) {
+  const data = await apiFetch(`/api/teams/${encodeURIComponent(teamId)}/members`, {
+    method: 'PATCH',
+    body: JSON.stringify({ email, role }),
+  });
+  return data.member;
+}
+
+export async function removeTeamMember(teamId, email) {
+  return apiFetch(
+    `/api/teams/${encodeURIComponent(teamId)}/members?email=${encodeURIComponent(email)}`,
+    { method: 'DELETE' }
+  );
+}
+
+export async function addTeamHackathons(teamId, payload) {
+  return apiFetch(`/api/teams/${encodeURIComponent(teamId)}/hackathons`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function removeTeamHackathon(teamId, hackathonId) {
+  return apiFetch(
+    `/api/teams/${encodeURIComponent(teamId)}/hackathons?hackathonId=${encodeURIComponent(hackathonId)}`,
+    { method: 'DELETE' }
+  );
+}

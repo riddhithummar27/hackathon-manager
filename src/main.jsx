@@ -13,6 +13,7 @@ import {
   Folder,
   FolderPlus,
   KeyRound,
+  Layers,
   LayoutGrid,
   LogOut,
   Mail,
@@ -24,32 +25,43 @@ import {
   Send,
   Trash2,
   Upload,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
 import { supabase } from './lib/supabase';
 import {
+  addTeamHackathons,
+  addTeamMembers,
   createFolder,
   createHackathon,
   createNote,
+  createTeam,
   deleteFolder,
   deleteHackathon,
   deleteNote,
+  deleteTeam,
   deleteWorkspaceFile,
   getCollaborators,
   getFolders,
   getHackathons,
   getNotes,
+  getTeams,
   getWorkspaceFiles,
   inviteCollaborator,
   joinHackathonByCode,
   regenerateJoinCode,
   removeCollaborator,
+  removeTeamHackathon,
+  removeTeamMember,
   updateCollaboratorRole,
   updateHackathon,
   updateNote,
+  updateTeam,
+  updateTeamMemberRole,
   uploadWorkspaceFile,
 } from './lib/api';
+import { CreateTeamModal, TeamDetailView, TeamsOverviewView } from './components/TeamViews';
 import AuthPage from './pages/AuthPage';
 import './style.css';
 import './simple.css';
@@ -127,9 +139,20 @@ function resolveUserName(user) {
   );
 }
 
-function getRouteHackathonId() {
-  const match = window.location.pathname.match(/^\/hackathons\/([^/]+)\/?$/i);
-  return match ? decodeURIComponent(match[1]) : '';
+function getAppRoute() {
+  const path = window.location.pathname;
+  const hackMatch = path.match(/^\/hackathons\/([^/]+)\/?$/i);
+  if (hackMatch) {
+    return { view: 'hackathon', id: decodeURIComponent(hackMatch[1]) };
+  }
+  const teamMatch = path.match(/^\/teams\/([^/]+)\/?$/i);
+  if (teamMatch) {
+    return { view: 'team', id: decodeURIComponent(teamMatch[1]) };
+  }
+  if (/^\/teams\/?$/i.test(path)) {
+    return { view: 'teams', id: '' };
+  }
+  return { view: 'overview', id: '' };
 }
 
 function App() {
@@ -137,9 +160,15 @@ function App() {
   const [authReady, setAuthReady] = useState(false);
   const [recoveryMode, setRecoveryMode] = useState(false);
   const [workspaces, setWorkspaces] = useState([]);
+  const [teams, setTeams] = useState([]);
   const [workspacesLoaded, setWorkspacesLoaded] = useState(false);
-  const [activeId, setActiveId] = useState(getRouteHackathonId);
+  const [route, setRoute] = useState(getAppRoute);
+  const activeId = route.view === 'hackathon' ? route.id : '';
+  const activeTeamId = route.view === 'team' ? route.id : '';
   const [searchQuery, setSearchQuery] = useState('');
+  const [createTeamOpen, setCreateTeamOpen] = useState(false);
+  const [createTeamSaving, setCreateTeamSaving] = useState(false);
+  const [teamInviteSummary, setTeamInviteSummary] = useState(null);
   const [folders, setFolders] = useState([]);
   const [folderId, setFolderId] = useState('');
   const [files, setFiles] = useState([]);
@@ -179,6 +208,9 @@ function App() {
   const editNoteInputRef = useRef(null);
 
   const current = activeId ? workspaces.find((item) => item.id === activeId) || null : null;
+  const currentTeam = activeTeamId
+    ? teams.find((item) => item.id === activeTeamId) || null
+    : null;
   const isOwner = current?.user_id === session?.user?.id;
   const canEdit =
     isOwner ||
@@ -217,7 +249,7 @@ function App() {
 
   useEffect(() => {
     const onPopState = () => {
-      setActiveId(getRouteHackathonId());
+      setRoute(getAppRoute());
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -234,25 +266,34 @@ function App() {
       window.location.hash.includes('error=');
 
     if (session && !recoveryMode && (isAuth || hasAuthCallback)) {
-      const target = activeId ? `/hackathons/${encodeURIComponent(activeId)}` : '/';
+      let target = '/';
+      if (route.view === 'hackathon' && route.id) {
+        target = `/hackathons/${encodeURIComponent(route.id)}`;
+      } else if (route.view === 'team' && route.id) {
+        target = `/teams/${encodeURIComponent(route.id)}`;
+      } else if (route.view === 'teams') {
+        target = '/teams';
+      }
       window.history.replaceState({}, '', target);
     } else if ((!session || recoveryMode) && !isAuth && !hasAuthCallback) {
       window.history.replaceState({}, '', '/auth');
     }
-  }, [authReady, session, recoveryMode, activeId]);
+  }, [authReady, session, recoveryMode, route.view, route.id]);
 
   useEffect(() => {
     if (!session?.user) {
       setWorkspaces([]);
+      setTeams([]);
       setWorkspacesLoaded(false);
       return;
     }
     let alive = true;
     setWorkspacesLoaded(false);
-    getHackathons()
-      .then((rows) => {
+    Promise.all([getHackathons(), getTeams().catch(() => [])])
+      .then(([rows, teamRows]) => {
         if (!alive) return;
         setWorkspaces(rows);
+        setTeams(teamRows);
         setWorkspacesLoaded(true);
       })
       .catch((e) => {
@@ -264,11 +305,21 @@ function App() {
     };
   }, [session]);
 
-  function openAllHackathons() {
-    setActiveId('');
-    if (window.location.pathname !== '/') {
-      window.history.pushState({}, '', '/');
+  async function refreshAllData() {
+    const [rows, teamRows] = await Promise.all([getHackathons(), getTeams().catch(() => [])]);
+    setWorkspaces(rows);
+    setTeams(teamRows);
+  }
+
+  function navigateTo(nextRoute, path) {
+    setRoute(nextRoute);
+    if (window.location.pathname !== path) {
+      window.history.pushState({}, '', path);
     }
+  }
+
+  function openAllHackathons() {
+    navigateTo({ view: 'overview', id: '' }, '/');
   }
 
   function openHackathon(id) {
@@ -276,11 +327,19 @@ function App() {
       openAllHackathons();
       return;
     }
-    setActiveId(id);
-    const target = `/hackathons/${encodeURIComponent(id)}`;
-    if (window.location.pathname !== target) {
-      window.history.pushState({}, '', target);
+    navigateTo({ view: 'hackathon', id }, `/hackathons/${encodeURIComponent(id)}`);
+  }
+
+  function openAllTeams() {
+    navigateTo({ view: 'teams', id: '' }, '/teams');
+  }
+
+  function openTeam(id) {
+    if (!id) {
+      openAllTeams();
+      return;
     }
+    navigateTo({ view: 'team', id }, `/teams/${encodeURIComponent(id)}`);
   }
 
   function touchLastEdited(hackathonId) {
@@ -768,11 +827,180 @@ function App() {
     setError('');
     try {
       await deleteHackathon(current.id);
-      const next = workspaces.filter((item) => item.id !== current.id);
-      setWorkspaces(next);
+      await refreshAllData();
       openAllHackathons();
     } catch (e) {
       setError(e.message);
+    }
+  }
+
+  function openCreateTeamModal() {
+    setError('');
+    setCreateTeamOpen(true);
+  }
+
+  async function handleCreateTeam(payload) {
+    setError('');
+    setCreateTeamSaving(true);
+    try {
+      const result = await createTeam(payload);
+      await refreshAllData();
+      setCreateTeamOpen(false);
+      const created = result.team;
+      if (result.emailDeliveries?.length) {
+        setTeamInviteSummary({
+          teamId: created.id,
+          teamName: created.name,
+          emailDeliveries: result.emailDeliveries,
+          batchGmailUrl: result.batchGmailUrl,
+          batchMailtoUrl: result.batchMailtoUrl,
+          batchInviteText: result.batchInviteText,
+        });
+      } else {
+        setTeamInviteSummary(null);
+      }
+      if (created?.id) openTeam(created.id);
+      const sentCount = (result.emailDeliveries || []).filter((d) => d.sent).length;
+      const totalInvited = result.emailDeliveries?.length || 0;
+      if (sentCount > 0 && sentCount === totalInvited) {
+        setMessage(`Created "${created.name}" and sent ${sentCount} invite email(s)!`);
+      } else if (totalInvited > 0) {
+        setMessage(`Created "${created.name}" with ${totalInvited} member(s) invited.`);
+      } else {
+        setMessage(`Created team "${created.name}"`);
+      }
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setCreateTeamSaving(false);
+    }
+  }
+
+  async function handleRenameTeam(teamId, nextName) {
+    setError('');
+    try {
+      const updated = await updateTeam(teamId, { name: nextName });
+      setTeams((rows) => rows.map((t) => (t.id === teamId ? updated : t)));
+      setMessage(`Team renamed to "${updated.name}"`);
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  async function handleDeleteTeam(team) {
+    if (!team || !window.confirm(`Delete team "${team.name}"? (Hackathon workspaces stay intact.)`)) {
+      return;
+    }
+    setError('');
+    try {
+      await deleteTeam(team.id);
+      await refreshAllData();
+      setTeamInviteSummary(null);
+      openAllTeams();
+      setMessage(`Deleted team "${team.name}"`);
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  async function handleAddTeamMember(teamId, payload) {
+    setError('');
+    try {
+      const result = await addTeamMembers(teamId, { ...payload, sendEmail: true });
+      setTeams((rows) => rows.map((t) => (t.id === teamId ? result.team : t)));
+      if (result.emailDeliveries?.length) {
+        setTeamInviteSummary({
+          teamId,
+          teamName: result.team.name,
+          emailDeliveries: result.emailDeliveries,
+          batchGmailUrl: result.batchGmailUrl,
+          batchMailtoUrl: result.batchMailtoUrl,
+          batchInviteText: result.batchInviteText,
+        });
+      }
+      const delivery = result.emailDeliveries?.[0];
+      setMessage(
+        delivery?.sent
+          ? `Sent team invitation to ${delivery.toEmail}`
+          : `Added ${payload.email} to ${result.team.name}`
+      );
+      return true;
+    } catch (err) {
+      setError(err.message);
+      return false;
+    }
+  }
+
+  async function handleChangeTeamRole(teamId, email, role) {
+    setError('');
+    try {
+      const updated = await updateTeamMemberRole(teamId, email, role);
+      setTeams((rows) =>
+        rows.map((t) =>
+          t.id === teamId
+            ? {
+                ...t,
+                members: (t.members || []).map((m) => (m.email === email ? updated : m)),
+              }
+            : t
+        )
+      );
+      setMessage(`Updated ${email} role to ${role}`);
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  async function handleRemoveTeamMember(teamId, email) {
+    setError('');
+    try {
+      await removeTeamMember(teamId, email);
+      setTeams((rows) =>
+        rows.map((t) =>
+          t.id === teamId
+            ? { ...t, members: (t.members || []).filter((m) => m.email !== email) }
+            : t
+        )
+      );
+      setMessage(`Removed ${email} from team`);
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  async function handleEnterTeamHackathons(teamId, payload) {
+    setError('');
+    try {
+      const result = await addTeamHackathons(teamId, payload);
+      await refreshAllData();
+      const count =
+        (payload.newHackathons?.length || 0) + (payload.existingHackathonIds?.length || 0);
+      setMessage(`Entered ${count} hackathon${count === 1 ? '' : 's'} for ${result.team.name}`);
+      return true;
+    } catch (err) {
+      setError(err.message);
+      return false;
+    }
+  }
+
+  async function handleRemoveHackathonFromTeam(teamId, hackathonId) {
+    setError('');
+    try {
+      await removeTeamHackathon(teamId, hackathonId);
+      await refreshAllData();
+      setMessage('Removed hackathon from team');
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  async function copyPlainText(text) {
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setMessage('Copied to clipboard');
+    } catch {
+      setError('Could not access clipboard');
     }
   }
 
@@ -851,7 +1079,7 @@ function App() {
           </button>
           <button
             type="button"
-            className={`workspace-item all-nav-item ${!activeId ? 'selected' : ''}`}
+            className={`workspace-item all-nav-item ${route.view === 'overview' ? 'selected' : ''}`}
             onClick={openAllHackathons}
           >
             <LayoutGrid size={15} />
@@ -883,6 +1111,42 @@ function App() {
               <Users size={16} /> Team & access <span>{members.length}</span>
             </button>
           )}
+
+          <div className="side-heading side-heading-teams">
+            <h2>Teams</h2>
+            <button className="icon-button" title="Create team" onClick={openCreateTeamModal}>
+              <UserPlus size={16} />
+            </button>
+          </div>
+          <button
+            type="button"
+            className="join-workspace-btn"
+            onClick={openCreateTeamModal}
+          >
+            <UserPlus size={15} /> Create team
+          </button>
+          <button
+            type="button"
+            className={`workspace-item all-nav-item ${route.view === 'teams' ? 'selected' : ''}`}
+            onClick={openAllTeams}
+          >
+            <Users size={15} />
+            <span className="workspace-item-name">All teams</span>
+            <span className="nav-badge">{teams.length}</span>
+          </button>
+          <nav className="workspace-list" aria-label="Your teams">
+            {teams.map((t) => (
+              <button
+                key={t.id}
+                className={`workspace-item ${currentTeam?.id === t.id ? 'selected' : ''}`}
+                onClick={() => openTeam(t.id)}
+              >
+                <span className="workspace-dot team-dot" />
+                <span className="workspace-item-name">{t.name}</span>
+                <span className="nav-badge">{t.hackathons?.length || 0}</span>
+              </button>
+            ))}
+          </nav>
         </aside>
 
         <section className="simple-content">
@@ -891,6 +1155,45 @@ function App() {
               <span className="small-kicker">LOADING WORKSPACES</span>
               <h1>Loading your hackathons…</h1>
             </div>
+          ) : route.view === 'teams' ? (
+            <TeamsOverviewView
+              teams={teams}
+              onOpenCreateTeam={openCreateTeamModal}
+              onOpenTeam={openTeam}
+            />
+          ) : route.view === 'team' ? (
+            !currentTeam ? (
+              <div className="welcome-card">
+                <span className="small-kicker">NOT FOUND</span>
+                <h1>Team not found.</h1>
+                <p>It may have been deleted or you no longer have access to this team.</p>
+                <button className="main-button" onClick={openAllTeams}>
+                  <ArrowLeft size={16} /> Back to all teams
+                </button>
+              </div>
+            ) : (
+              <TeamDetailView
+                team={currentTeam}
+                session={session}
+                currentUserName={currentUserName}
+                allHackathons={workspaces}
+                inviteSummary={
+                  teamInviteSummary?.teamId === currentTeam.id ? teamInviteSummary : null
+                }
+                onDismissInviteSummary={() => setTeamInviteSummary(null)}
+                onCopyText={copyPlainText}
+                onSendLoginLink={sendSupabaseSignInLink}
+                onBackToTeams={openAllTeams}
+                onRenameTeam={handleRenameTeam}
+                onDeleteTeam={handleDeleteTeam}
+                onAddMember={handleAddTeamMember}
+                onChangeMemberRole={handleChangeTeamRole}
+                onRemoveMember={handleRemoveTeamMember}
+                onEnterHackathons={handleEnterTeamHackathons}
+                onRemoveHackathonFromTeam={handleRemoveHackathonFromTeam}
+                onOpenHackathon={openHackathon}
+              />
+            )
           ) : activeId && !current ? (
             <div className="welcome-card">
               <span className="small-kicker">NOT FOUND</span>
@@ -987,6 +1290,11 @@ function App() {
                                   {item.join_code}
                                 </span>
                               )}
+                              {(item.teams || []).map((t) => (
+                                <span key={t.id} className="overview-team-chip">
+                                  <Users size={10} /> {t.name}
+                                </span>
+                              ))}
                             </div>
                             {item.deadline ? (
                               <span className="overview-deadline">
@@ -1932,6 +2240,15 @@ function App() {
           </section>
         </div>
       )}
+      <CreateTeamModal
+        open={createTeamOpen}
+        error={error}
+        sessionEmail={session.user.email}
+        existingHackathons={workspaces}
+        saving={createTeamSaving}
+        onClose={() => setCreateTeamOpen(false)}
+        onSubmit={handleCreateTeam}
+      />
     </main>
   );
 }

@@ -539,3 +539,256 @@ $$;
 
 revoke all on function public.join_hackathon_by_code(text) from public, anon;
 grant execute on function public.join_hackathon_by_code(text) to authenticated;
+
+-- Teams: reusable team rosters with automatic invitations and multi-hackathon membership.
+create table if not exists public.teams (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null references auth.users(id) on delete cascade,
+  name text not null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create or replace function public.set_teams_updated_at()
+returns trigger
+language plpgsql
+as $$
+begin
+  new.updated_at = now();
+  return new;
+end;
+$$;
+
+drop trigger if exists teams_set_updated_at on public.teams;
+create trigger teams_set_updated_at
+  before update on public.teams
+  for each row execute function public.set_teams_updated_at();
+
+create table if not exists public.team_members (
+  team_id uuid not null references public.teams(id) on delete cascade,
+  email text not null,
+  name text not null default '',
+  role text not null default 'editor' check (role in ('editor', 'viewer')),
+  invited_by uuid not null references auth.users(id) on delete cascade,
+  invited_by_email text not null default '',
+  created_at timestamptz not null default now(),
+  primary key (team_id, email),
+  constraint team_members_email_lower check (email = lower(email))
+);
+
+create index if not exists team_members_email_idx
+  on public.team_members (email);
+
+create table if not exists public.team_hackathons (
+  team_id uuid not null references public.teams(id) on delete cascade,
+  hackathon_id text not null references public.hackathons(id) on delete cascade,
+  added_by uuid not null references auth.users(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (team_id, hackathon_id)
+);
+
+create index if not exists team_hackathons_hackathon_idx
+  on public.team_hackathons (hackathon_id);
+
+create or replace function public.is_team_owner(target_team_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.teams t
+    where t.id = target_team_id
+      and t.owner_id = (select auth.uid())
+  );
+$$;
+
+create or replace function public.is_team_member(target_team_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.teams t
+    where t.id = target_team_id
+      and (
+        t.owner_id = (select auth.uid())
+        or exists (
+          select 1 from public.team_members tm
+          where tm.team_id = t.id
+            and tm.email = lower(coalesce((select auth.jwt()->>'email'), ''))
+        )
+      )
+  );
+$$;
+
+create or replace function public.can_edit_team(target_team_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.teams t
+    where t.id = target_team_id
+      and (
+        t.owner_id = (select auth.uid())
+        or exists (
+          select 1 from public.team_members tm
+          where tm.team_id = t.id
+            and tm.email = lower(coalesce((select auth.jwt()->>'email'), ''))
+            and tm.role = 'editor'
+        )
+      )
+  );
+$$;
+
+-- Extend hackathon membership helpers so team members automatically access all team hackathons.
+create or replace function public.is_hackathon_member(target_hackathon_id text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.hackathons h
+    where h.id = target_hackathon_id
+      and (
+        h.user_id = (select auth.uid())
+        or exists (
+          select 1 from public.hackathon_members m
+          where m.hackathon_id = h.id
+            and m.email = lower(coalesce((select auth.jwt()->>'email'), ''))
+        )
+        or exists (
+          select 1
+          from public.team_hackathons th
+          join public.team_members tm on tm.team_id = th.team_id
+          where th.hackathon_id = h.id
+            and tm.email = lower(coalesce((select auth.jwt()->>'email'), ''))
+        )
+      )
+  );
+$$;
+
+create or replace function public.can_edit_hackathon(target_hackathon_id text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.hackathons h
+    where h.id = target_hackathon_id
+      and (
+        h.user_id = (select auth.uid())
+        or exists (
+          select 1 from public.hackathon_members m
+          where m.hackathon_id = h.id
+            and m.email = lower(coalesce((select auth.jwt()->>'email'), ''))
+            and m.role = 'editor'
+        )
+        or exists (
+          select 1
+          from public.team_hackathons th
+          join public.team_members tm on tm.team_id = th.team_id
+          where th.hackathon_id = h.id
+            and tm.email = lower(coalesce((select auth.jwt()->>'email'), ''))
+            and tm.role = 'editor'
+        )
+      )
+  );
+$$;
+
+drop policy if exists "hackathons_select_owner_or_collaborator" on public.hackathons;
+create policy "hackathons_select_owner_or_collaborator"
+  on public.hackathons for select to authenticated
+  using (
+    user_id = (select auth.uid())
+    or public.is_hackathon_member(id)
+  );
+
+alter table public.teams enable row level security;
+alter table public.team_members enable row level security;
+alter table public.team_hackathons enable row level security;
+
+grant select, insert, update, delete on public.teams to authenticated;
+grant select, insert, update, delete on public.team_members to authenticated;
+grant select, insert, delete on public.team_hackathons to authenticated;
+
+drop policy if exists "teams_select_member" on public.teams;
+create policy "teams_select_member"
+  on public.teams for select to authenticated
+  using (
+    owner_id = (select auth.uid())
+    or public.is_team_member(id)
+  );
+
+drop policy if exists "teams_insert_owner" on public.teams;
+create policy "teams_insert_owner"
+  on public.teams for insert to authenticated
+  with check (owner_id = (select auth.uid()));
+
+drop policy if exists "teams_update_owner" on public.teams;
+create policy "teams_update_owner"
+  on public.teams for update to authenticated
+  using (owner_id = (select auth.uid()))
+  with check (owner_id = (select auth.uid()));
+
+drop policy if exists "teams_delete_owner" on public.teams;
+create policy "teams_delete_owner"
+  on public.teams for delete to authenticated
+  using (owner_id = (select auth.uid()));
+
+drop policy if exists "team_members_select_member" on public.team_members;
+create policy "team_members_select_member"
+  on public.team_members for select to authenticated
+  using (
+    email = lower(coalesce((select auth.jwt()->>'email'), ''))
+    or invited_by = (select auth.uid())
+    or public.is_team_member(team_id)
+  );
+
+drop policy if exists "team_members_insert_owner" on public.team_members;
+create policy "team_members_insert_owner"
+  on public.team_members for insert to authenticated
+  with check (public.is_team_owner(team_id));
+
+drop policy if exists "team_members_update_owner" on public.team_members;
+create policy "team_members_update_owner"
+  on public.team_members for update to authenticated
+  using (public.is_team_owner(team_id))
+  with check (public.is_team_owner(team_id));
+
+drop policy if exists "team_members_delete_owner" on public.team_members;
+create policy "team_members_delete_owner"
+  on public.team_members for delete to authenticated
+  using (public.is_team_owner(team_id));
+
+drop policy if exists "team_hackathons_select_member" on public.team_hackathons;
+create policy "team_hackathons_select_member"
+  on public.team_hackathons for select to authenticated
+  using (
+    public.is_team_member(team_id)
+    or public.is_hackathon_member(hackathon_id)
+  );
+
+drop policy if exists "team_hackathons_insert_editor" on public.team_hackathons;
+create policy "team_hackathons_insert_editor"
+  on public.team_hackathons for insert to authenticated
+  with check (
+    added_by = (select auth.uid())
+    and public.can_edit_team(team_id)
+    and public.can_edit_hackathon(hackathon_id)
+  );
+
+drop policy if exists "team_hackathons_delete_editor" on public.team_hackathons;
+create policy "team_hackathons_delete_editor"
+  on public.team_hackathons for delete to authenticated
+  using (public.can_edit_team(team_id));
