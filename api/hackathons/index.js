@@ -1,6 +1,7 @@
 import { logActivity } from '../_lib/activity.js';
 import {
   errorJson,
+  generateJoinCode,
   json,
   mapSupabaseError,
   normalizeMilestones,
@@ -75,24 +76,32 @@ export async function POST(request) {
       return errorJson('Invalid deadline date. Expected YYYY-MM-DD.', 400);
     }
 
-    const { data, error } = await supabase
-      .from('hackathons')
-      .insert({
-        id,
-        user_id: user.id,
-        name,
-        status,
-        deadline: deadlineCheck.value,
-        location: String(body?.location || '').trim(),
-        team: String(body?.team || '').trim(),
-        idea: String(body?.idea || '').trim(),
-        notes: String(body?.notes || ''),
-        links: Array.isArray(body?.links) ? body.links : [],
-        color: String(body?.color || 'lavender'),
-        milestones: normalizeMilestones(body?.milestones),
-      })
-      .select()
-      .single();
+    let data = null;
+    let error = null;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const result = await supabase
+        .from('hackathons')
+        .insert({
+          id,
+          user_id: user.id,
+          name,
+          status,
+          deadline: deadlineCheck.value,
+          join_code: generateJoinCode(),
+          location: String(body?.location || '').trim(),
+          team: String(body?.team || '').trim(),
+          idea: String(body?.idea || '').trim(),
+          notes: String(body?.notes || ''),
+          links: Array.isArray(body?.links) ? body.links : [],
+          color: String(body?.color || 'lavender'),
+          milestones: normalizeMilestones(body?.milestones),
+        })
+        .select()
+        .single();
+      data = result.data;
+      error = result.error;
+      if (!error || error.code !== '23505') break;
+    }
 
     if (error) {
       console.error('[POST /api/hackathons]', error);

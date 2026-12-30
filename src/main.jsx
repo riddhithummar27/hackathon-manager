@@ -12,11 +12,13 @@ import {
   FileText,
   Folder,
   FolderPlus,
+  KeyRound,
   LayoutGrid,
   LogOut,
   Mail,
   Pencil,
   Plus,
+  RefreshCw,
   Save,
   Search,
   Send,
@@ -40,6 +42,8 @@ import {
   getNotes,
   getWorkspaceFiles,
   inviteCollaborator,
+  joinHackathonByCode,
+  regenerateJoinCode,
   removeCollaborator,
   updateCollaboratorRole,
   updateHackathon,
@@ -163,9 +167,13 @@ function App() {
   const [noteToDelete, setNoteToDelete] = useState(null);
   const [notesDeleteStep, setNotesDeleteStep] = useState(0);
   const [newHackathonOpen, setNewHackathonOpen] = useState(false);
+  const [workspaceModalMode, setWorkspaceModalMode] = useState('create');
   const [newHackathonName, setNewHackathonName] = useState('');
   const [newHackathonDeadline, setNewHackathonDeadline] = useState('');
   const [newHackathonSaving, setNewHackathonSaving] = useState(false);
+  const [joinCodeInput, setJoinCodeInput] = useState('');
+  const [joinCodeSaving, setJoinCodeSaving] = useState(false);
+  const [codeRotating, setCodeRotating] = useState(false);
 
   const fileInputRef = useRef(null);
   const editNoteInputRef = useRef(null);
@@ -474,8 +482,17 @@ function App() {
   }
 
   function addWorkspace() {
+    setWorkspaceModalMode('create');
     setNewHackathonName('');
     setNewHackathonDeadline('');
+    setError('');
+    setNewHackathonOpen(true);
+  }
+
+  function openJoinWorkspace() {
+    setWorkspaceModalMode('join');
+    setJoinCodeInput('');
+    setError('');
     setNewHackathonOpen(true);
   }
 
@@ -500,6 +517,58 @@ function App() {
       setError(err.message);
     } finally {
       setNewHackathonSaving(false);
+    }
+  }
+
+  async function submitJoinWorkspace(e) {
+    e.preventDefault();
+    const cleaned = joinCodeInput.trim();
+    if (!cleaned || !session?.user) return;
+    setError('');
+    setJoinCodeSaving(true);
+    try {
+      const result = await joinHackathonByCode(cleaned);
+      const item = result.hackathon;
+      if (item) {
+        setWorkspaces((rows) => [item, ...rows.filter((ws) => ws.id !== item.id)]);
+        openHackathon(item.id);
+      }
+      setNewHackathonOpen(false);
+      setJoinCodeInput('');
+      setMessage(
+        result.alreadyMember ? `Opened "${item.name}"` : `Joined "${item.name}"`
+      );
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setJoinCodeSaving(false);
+    }
+  }
+
+  async function copyJoinCode(code) {
+    if (!code) return;
+    try {
+      await navigator.clipboard.writeText(code);
+      setMessage(`Copied code ${code}`);
+    } catch {
+      setError(`Copy this hackathon code: ${code}`);
+    }
+  }
+
+  async function rotateJoinCode() {
+    if (!current || !isOwner || codeRotating) return;
+    setError('');
+    setCodeRotating(true);
+    try {
+      const updated = await regenerateJoinCode(current.id);
+      setWorkspaces((rows) =>
+        rows.map((ws) => (ws.id === current.id ? { ...ws, ...updated } : ws))
+      );
+      setMessage(`New hackathon code: ${updated.join_code}`);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setCodeRotating(false);
     }
   }
 
@@ -775,6 +844,13 @@ function App() {
           </button>
           <button
             type="button"
+            className="join-workspace-btn"
+            onClick={openJoinWorkspace}
+          >
+            <KeyRound size={15} /> Join with code
+          </button>
+          <button
+            type="button"
             className={`workspace-item all-nav-item ${!activeId ? 'selected' : ''}`}
             onClick={openAllHackathons}
           >
@@ -849,6 +925,9 @@ function App() {
                       />
                     </div>
                   )}
+                  <button type="button" className="quiet-button" onClick={openJoinWorkspace}>
+                    <KeyRound size={15} /> Join with code
+                  </button>
                   <button className="main-button" onClick={addWorkspace}>
                     <Plus size={16} /> New hackathon
                   </button>
@@ -861,11 +940,16 @@ function App() {
                   <h1>Keep your hackathon work together.</h1>
                   <p>
                     Create a workspace for your checklist, team notes, folders, files, and
-                    deadline.
+                    deadline — or join a teammate&apos;s hackathon with their code.
                   </p>
-                  <button className="main-button" onClick={addWorkspace}>
-                    <Plus size={17} /> Create your first hackathon
-                  </button>
+                  <div className="welcome-actions">
+                    <button className="main-button" onClick={addWorkspace}>
+                      <Plus size={17} /> Create your first hackathon
+                    </button>
+                    <button type="button" className="quiet-button" onClick={openJoinWorkspace}>
+                      <KeyRound size={16} /> Join with code
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <div className="overview-grid">
@@ -896,7 +980,14 @@ function App() {
                           }}
                         >
                           <div className="overview-card-top">
-                            <span className="role-pill">{roleLabel}</span>
+                            <div className="overview-card-badges">
+                              <span className="role-pill">{roleLabel}</span>
+                              {item.join_code && (
+                                <span className="overview-code-chip" title="Hackathon join code">
+                                  {item.join_code}
+                                </span>
+                              )}
+                            </div>
                             {item.deadline ? (
                               <span className="overview-deadline">
                                 <CalendarDays size={12} /> {formatDeadline(item.deadline)}
@@ -1023,6 +1114,34 @@ function App() {
                         </span>
                       )}
                     </div>
+                    {current.join_code && (
+                      <div className="join-code-pill">
+                        <KeyRound size={13} />
+                        <span className="join-code-label">Code</span>
+                        <code className="join-code-value">{current.join_code}</code>
+                        <button
+                          type="button"
+                          className="code-mini-btn"
+                          title="Copy hackathon code"
+                          aria-label="Copy hackathon code"
+                          onClick={() => copyJoinCode(current.join_code)}
+                        >
+                          <Copy size={12} />
+                        </button>
+                        {isOwner && (
+                          <button
+                            type="button"
+                            className="code-mini-btn"
+                            title="Generate new hackathon code"
+                            aria-label="Generate new hackathon code"
+                            disabled={codeRotating}
+                            onClick={rotateJoinCode}
+                          >
+                            <RefreshCw size={12} />
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                   <p>
                     Write collaborative notes with visible author names and keep every project
@@ -1381,6 +1500,37 @@ function App() {
                 <X size={19} />
               </button>
             </div>
+            {current.join_code && (
+              <div className="share-code-box">
+                <div>
+                  <span className="small-kicker">JOIN CODE</span>
+                  <div className="share-code-row">
+                    <code className="share-code-value">{current.join_code}</code>
+                    <button
+                      type="button"
+                      className="quiet-button note-btn"
+                      onClick={() => copyJoinCode(current.join_code)}
+                    >
+                      <Copy size={13} /> Copy code
+                    </button>
+                    {isOwner && (
+                      <button
+                        type="button"
+                        className="quiet-button note-btn"
+                        disabled={codeRotating}
+                        onClick={rotateJoinCode}
+                      >
+                        <RefreshCw size={13} /> {codeRotating ? 'Rotating…' : 'New code'}
+                      </button>
+                    )}
+                  </div>
+                  <small className="share-code-hint">
+                    Anyone signed into Hackbase can use this code under Join with code to
+                    collaborate here.
+                  </small>
+                </div>
+              </div>
+            )}
             <div className="member-list">
               <div className="member-row">
                 <span className={`member-avatar ${getAuthorTone(currentUserName)}`}>
@@ -1643,7 +1793,11 @@ function App() {
         <div
           className="dialog-backdrop"
           onMouseDown={(event) => {
-            if (event.target === event.currentTarget && !newHackathonSaving) {
+            if (
+              event.target === event.currentTarget &&
+              !newHackathonSaving &&
+              !joinCodeSaving
+            ) {
               setNewHackathonOpen(false);
             }
           }}
@@ -1656,53 +1810,125 @@ function App() {
           >
             <div className="dialog-head">
               <div>
-                <span className="small-kicker">NEW WORKSPACE</span>
-                <h2 id="new-hackathon-heading">Create a hackathon</h2>
+                <span className="small-kicker">HACKATHON WORKSPACE</span>
+                <h2 id="new-hackathon-heading">
+                  {workspaceModalMode === 'join' ? 'Join a hackathon' : 'Create a hackathon'}
+                </h2>
               </div>
               <button
                 type="button"
                 className="icon-button"
-                disabled={newHackathonSaving}
+                disabled={newHackathonSaving || joinCodeSaving}
                 onClick={() => setNewHackathonOpen(false)}
                 aria-label="Close"
               >
                 <X size={19} />
               </button>
             </div>
-            <form className="new-hackathon-form" onSubmit={submitNewWorkspace}>
-              <label>
-                Hackathon name
-                <input
-                  autoFocus
-                  type="text"
-                  required
-                  placeholder="e.g. HackCrypt 2027"
-                  value={newHackathonName}
-                  onChange={(e) => setNewHackathonName(e.target.value)}
-                />
-              </label>
-              <label>
-                Deadline (optional)
-                <input
-                  type="date"
-                  value={newHackathonDeadline}
-                  onChange={(e) => setNewHackathonDeadline(e.target.value)}
-                />
-              </label>
-              <div className="confirm-actions">
-                <button
-                  type="button"
-                  className="quiet-button"
-                  disabled={newHackathonSaving}
-                  onClick={() => setNewHackathonOpen(false)}
-                >
-                  Cancel
-                </button>
-                <button className="main-button" disabled={newHackathonSaving}>
-                  <Plus size={15} /> {newHackathonSaving ? 'Creating…' : 'Create hackathon'}
-                </button>
-              </div>
-            </form>
+            <div className="modal-mode-tabs" role="tablist" aria-label="Workspace action">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={workspaceModalMode === 'create'}
+                className={`modal-mode-tab ${workspaceModalMode === 'create' ? 'active' : ''}`}
+                disabled={newHackathonSaving || joinCodeSaving}
+                onClick={() => {
+                  setError('');
+                  setWorkspaceModalMode('create');
+                }}
+              >
+                <Plus size={14} /> Create hackathon
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={workspaceModalMode === 'join'}
+                className={`modal-mode-tab ${workspaceModalMode === 'join' ? 'active' : ''}`}
+                disabled={newHackathonSaving || joinCodeSaving}
+                onClick={() => {
+                  setError('');
+                  setWorkspaceModalMode('join');
+                }}
+              >
+                <KeyRound size={14} /> Join with code
+              </button>
+            </div>
+            {error && (
+              <p className="modal-inline-error" role="alert">
+                {error}
+              </p>
+            )}
+            {workspaceModalMode === 'create' ? (
+              <form className="new-hackathon-form" onSubmit={submitNewWorkspace}>
+                <label>
+                  Hackathon name
+                  <input
+                    autoFocus
+                    type="text"
+                    required
+                    placeholder="e.g. HackCrypt 2027"
+                    value={newHackathonName}
+                    onChange={(e) => setNewHackathonName(e.target.value)}
+                  />
+                </label>
+                <label>
+                  Deadline (optional)
+                  <input
+                    type="date"
+                    value={newHackathonDeadline}
+                    onChange={(e) => setNewHackathonDeadline(e.target.value)}
+                  />
+                </label>
+                <div className="confirm-actions">
+                  <button
+                    type="button"
+                    className="quiet-button"
+                    disabled={newHackathonSaving}
+                    onClick={() => setNewHackathonOpen(false)}
+                  >
+                    Cancel
+                  </button>
+                  <button className="main-button" disabled={newHackathonSaving}>
+                    <Plus size={15} /> {newHackathonSaving ? 'Creating…' : 'Create hackathon'}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <form className="new-hackathon-form" onSubmit={submitJoinWorkspace}>
+                <label>
+                  Hackathon code
+                  <input
+                    autoFocus
+                    type="text"
+                    required
+                    className="join-code-input"
+                    placeholder="e.g. HB-7K9M2X"
+                    value={joinCodeInput}
+                    onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase())}
+                  />
+                </label>
+                <small className="join-help-text">
+                  Enter the code shared by a teammate to unlock their notes, checklist, and
+                  files immediately.
+                </small>
+                <div className="confirm-actions">
+                  <button
+                    type="button"
+                    className="quiet-button"
+                    disabled={joinCodeSaving}
+                    onClick={() => setNewHackathonOpen(false)}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    className="main-button"
+                    disabled={joinCodeSaving || !joinCodeInput.trim()}
+                  >
+                    <KeyRound size={15} /> {joinCodeSaving ? 'Joining…' : 'Join hackathon'}
+                  </button>
+                </div>
+              </form>
+            )}
           </section>
         </div>
       )}

@@ -2,6 +2,7 @@ import { getActivity, logActivity } from '../../_lib/activity.js';
 import {
   errorJson,
   FILES_BUCKET,
+  generateJoinCode,
   getHackathonId,
   getUserDisplayName,
   json,
@@ -105,6 +106,20 @@ export async function PATCH(request, context) {
       }
       patch.deadline = deadlineCheck.value;
     }
+    if (body.regenerate_join_code === true) {
+      const { data: existing, error: ownerErr } = await supabase
+        .from('hackathons')
+        .select('user_id')
+        .eq('id', hackathonId)
+        .single();
+      if (ownerErr) {
+        return errorJson(ownerErr.message, mapSupabaseError(ownerErr));
+      }
+      if (existing.user_id !== user.id) {
+        return errorJson('Only the workspace owner can generate a new hackathon code.', 403);
+      }
+      patch.join_code = generateJoinCode();
+    }
 
     if (!Object.keys(patch).length) {
       return errorJson('No valid fields provided for update.', 400);
@@ -147,6 +162,13 @@ export async function PATCH(request, context) {
         summary: patch.deadline
           ? `${getUserDisplayName(user)} set deadline to ${patch.deadline}`
           : `${getUserDisplayName(user)} cleared deadline`,
+      });
+    } else if (patch.join_code) {
+      await logActivity(supabase, {
+        hackathonId,
+        user,
+        action: 'join_code.rotated',
+        summary: `${getUserDisplayName(user)} generated a new hackathon join code`,
       });
     } else if (patch.notes !== undefined) {
       await logActivity(supabase, {

@@ -14,6 +14,9 @@ function matchApiRoute(pathname) {
   if (segments.length === 1 && segments[0] === 'hackathons') {
     return { file: path.join(apiRoot, 'hackathons', 'index.js'), params: {} };
   }
+  if (segments.length === 2 && segments[0] === 'hackathons' && segments[1] === 'join') {
+    return { file: path.join(apiRoot, 'hackathons', 'join.js'), params: {} };
+  }
   if (segments.length === 2 && segments[0] === 'hackathons') {
     return { file: path.join(apiRoot, 'hackathons', '[id]', 'index.js'), params: { id: segments[1] } };
   }

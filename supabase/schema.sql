@@ -371,3 +371,171 @@ alter table public.hackathons
 
 -- Single deadline date per hackathon.
 alter table public.hackathons add column if not exists deadline date;
+
+-- Hackathon join code & self-serve join-by-code RPC.
+create or replace function public.generate_hackathon_join_code()
+returns text
+language plpgsql
+volatile
+security definer
+set search_path = public
+as $$
+declare
+  chars constant text := 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+  candidate text;
+  i integer;
+  attempt integer;
+begin
+  for attempt in 1..30 loop
+    candidate := 'HB-';
+    for i in 1..6 loop
+      candidate := candidate || substr(chars, 1 + floor(random() * length(chars))::int, 1);
+    end loop;
+    if not exists (
+      select 1 from public.hackathons h where upper(h.join_code) = candidate
+    ) then
+      return candidate;
+    end if;
+  end loop;
+  raise exception 'Could not generate a unique hackathon join code.';
+end;
+$$;
+
+alter table public.hackathons
+  add column if not exists join_code text;
+
+update public.hackathons
+set join_code = public.generate_hackathon_join_code()
+where join_code is null or trim(join_code) = '';
+
+alter table public.hackathons
+  alter column join_code set default public.generate_hackathon_join_code();
+
+alter table public.hackathons
+  alter column join_code set not null;
+
+create unique index if not exists hackathons_join_code_unique
+  on public.hackathons (upper(join_code));
+
+create or replace function public.join_hackathon_by_code(invite_code text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := (select auth.uid());
+  v_jwt jsonb := (select auth.jwt());
+  v_email text;
+  v_meta jsonb;
+  v_name text;
+  v_normalized text;
+  v_hackathon record;
+  v_existing_role text;
+begin
+  if v_uid is null then
+    raise exception 'Authentication required.';
+  end if;
+
+  v_email := lower(trim(coalesce(v_jwt->>'email', '')));
+  if v_email = '' then
+    raise exception 'Your account needs an email address to join a hackathon.';
+  end if;
+
+  v_meta := coalesce(v_jwt->'user_metadata', '{}'::jsonb);
+  v_name := coalesce(
+    nullif(trim(v_meta->>'full_name'), ''),
+    nullif(trim(v_meta->>'name'), ''),
+    nullif(trim(v_meta->>'user_name'), ''),
+    split_part(v_email, '@', 1),
+    'Member'
+  );
+
+  v_normalized := regexp_replace(upper(trim(coalesce(invite_code, ''))), '\s+', '', 'g');
+  if v_normalized ~ '^[A-Z0-9]{6}$' then
+    v_normalized := 'HB-' || v_normalized;
+  end if;
+
+  if v_normalized = '' then
+    raise exception 'Please enter a hackathon code.';
+  end if;
+
+  select h.id, h.name, h.user_id
+  into v_hackathon
+  from public.hackathons h
+  where upper(h.join_code) = v_normalized
+  limit 1;
+
+  if not found then
+    raise exception 'Invalid hackathon code. Check the code and try again.';
+  end if;
+
+  if v_hackathon.user_id = v_uid then
+    return jsonb_build_object(
+      'hackathon_id', v_hackathon.id,
+      'name', v_hackathon.name,
+      'role', 'owner',
+      'already_member', true
+    );
+  end if;
+
+  select m.role
+  into v_existing_role
+  from public.hackathon_members m
+  where m.hackathon_id = v_hackathon.id
+    and m.email = v_email
+  limit 1;
+
+  if found then
+    return jsonb_build_object(
+      'hackathon_id', v_hackathon.id,
+      'name', v_hackathon.name,
+      'role', v_existing_role,
+      'already_member', true
+    );
+  end if;
+
+  insert into public.hackathon_members (
+    hackathon_id,
+    email,
+    name,
+    role,
+    invited_by,
+    invited_by_email
+  )
+  values (
+    v_hackathon.id,
+    v_email,
+    v_name,
+    'editor',
+    v_hackathon.user_id,
+    'join-code'
+  )
+  on conflict (hackathon_id, email) do nothing;
+
+  insert into public.hackathon_activity (
+    hackathon_id,
+    actor_id,
+    actor_email,
+    action,
+    summary
+  )
+  values (
+    v_hackathon.id,
+    v_uid,
+    v_email,
+    'member.joined_by_code',
+    v_name || ' joined via hackathon code'
+  );
+
+  return jsonb_build_object(
+    'hackathon_id', v_hackathon.id,
+    'name', v_hackathon.name,
+    'role', 'editor',
+    'already_member', false
+  );
+end;
+$$;
+
+revoke all on function public.join_hackathon_by_code(text) from public, anon;
+grant execute on function public.join_hackathon_by_code(text) to authenticated;

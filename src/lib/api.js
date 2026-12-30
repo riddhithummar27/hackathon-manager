@@ -53,6 +53,17 @@ export async function createHackathon(values) {
   return data.hackathon;
 }
 
+export async function joinHackathonByCode(code) {
+  return apiFetch('/api/hackathons/join', {
+    method: 'POST',
+    body: JSON.stringify({ code }),
+  });
+}
+
+export async function regenerateJoinCode(id) {
+  return updateHackathon(id, { regenerate_join_code: true });
+}
+
 export async function updateHackathon(id, patch) {
   const data = await apiFetch(`/api/hackathons/${encodeURIComponent(id)}`, {
     method: 'PATCH',
