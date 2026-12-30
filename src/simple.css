@@ -202,3 +202,25 @@
 .team-hack-main b{display:block;font-size:14px;color:#1e261d}
 .team-hack-main small{display:inline-flex;align-items:center;gap:5px;color:#6c7569;font-size:12px;margin-top:2px}
 @media(max-width:640px){.dynamic-row{grid-template-columns:1fr}.invite-grid-two{grid-template-columns:1fr}}
+.dynamic-row-hack{grid-template-columns:1.4fr .9fr 1fr auto}
+.dynamic-row-hack select{padding:9px 8px;border:1px solid #dcded7;border-radius:9px;background:#fff;font-size:13px;color:#20271f}
+.status-badge{display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:700;border-radius:999px;padding:2px 9px;letter-spacing:.2px}
+.status-badge.is-upcoming{background:#eef4ff;color:#2651b8;border:1px solid #d5e2ff}
+.status-badge.is-going-on{background:#e7f7ec;color:#157038;border:1px solid #bce8cb}
+.status-badge.is-past{background:#f2f2ee;color:#62675e;border:1px solid #e1e1da}
+.status-filter-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 18px}
+.status-filter-tab{display:inline-flex;align-items:center;gap:7px;padding:6px 12px;border-radius:999px;border:1px solid #e0e3db;background:#fff;color:#4f584d;font-size:13px;font-weight:600;cursor:pointer;transition:background .15s,border-color .15s,color .15s}
+.status-filter-tab:hover{background:#f6f7f3}
+.status-filter-tab.active{background:#2c4232;border-color:#2c4232;color:#fff}
+.status-filter-count{font-size:11px;font-weight:700;padding:1px 6px;border-radius:999px;background:rgba(0,0,0,.07)}
+.status-filter-tab.active .status-filter-count{background:rgba(255,255,255,.2)}
+.status-selector{display:inline-flex;align-items:center;gap:4px;padding:3px;border-radius:999px;border:1px solid #dfe3da;background:#f7f8f5}
+.modal-status-picker{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:4px;padding:4px;border-radius:11px;background:#f3f5f0;border:1px solid #e2e5dd}
+.status-pill-btn{padding:5px 11px;border:none;border-radius:999px;background:transparent;color:#5a6358;font-size:12px;font-weight:600;cursor:pointer;transition:background .15s,color .15s}
+.modal-status-picker .status-pill-btn{border-radius:8px;padding:8px 10px;font-size:13px}
+.status-pill-btn:hover:not(:disabled):not(.active){background:rgba(0,0,0,.04)}
+.status-pill-btn:disabled{cursor:default;opacity:.85}
+.status-pill-btn.is-upcoming.active{background:#e7effe;color:#1d48b0}
+.status-pill-btn.is-going-on.active{background:#dff5e6;color:#136b35}
+.status-pill-btn.is-past.active{background:#e8e9e3;color:#484d45}
+@media(max-width:640px){.dynamic-row-hack{grid-template-columns:1fr}}

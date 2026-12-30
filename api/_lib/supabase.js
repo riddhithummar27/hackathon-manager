@@ -16,6 +16,19 @@ export const DEFAULT_MILESTONES = {
   result_announced: false,
 };
 
+export const HACKATHON_STATUSES = ['Upcoming', 'Going on', 'Past'];
+
+const LEGACY_STATUS_MAP = {
+  Planning: 'Upcoming',
+  'In progress': 'Going on',
+  Completed: 'Past',
+};
+
+export function normalizeHackathonStatus(value) {
+  const mapped = LEGACY_STATUS_MAP[value] || value;
+  return HACKATHON_STATUSES.includes(mapped) ? mapped : 'Upcoming';
+}
+
 export function normalizeMilestones(input) {
   const src = input && typeof input === 'object' ? input : {};
   return {

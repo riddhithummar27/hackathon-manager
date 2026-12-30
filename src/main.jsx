@@ -73,6 +73,14 @@ const CHECKLIST_ITEMS = [
   { key: 'result_announced', label: 'Result Announced' },
 ];
 
+const HACKATHON_STATUSES = ['Upcoming', 'Going on', 'Past'];
+
+function getStatusClass(status) {
+  if (status === 'Going on') return 'is-going-on';
+  if (status === 'Past') return 'is-past';
+  return 'is-upcoming';
+}
+
 function formatDeadline(dateStr, short = false) {
   if (!dateStr) return '';
   const parsed = new Date(`${dateStr}T12:00:00`);
@@ -166,6 +174,7 @@ function App() {
   const activeId = route.view === 'hackathon' ? route.id : '';
   const activeTeamId = route.view === 'team' ? route.id : '';
   const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState('All');
   const [createTeamOpen, setCreateTeamOpen] = useState(false);
   const [createTeamSaving, setCreateTeamSaving] = useState(false);
   const [teamInviteSummary, setTeamInviteSummary] = useState(null);
@@ -198,6 +207,7 @@ function App() {
   const [newHackathonOpen, setNewHackathonOpen] = useState(false);
   const [workspaceModalMode, setWorkspaceModalMode] = useState('create');
   const [newHackathonName, setNewHackathonName] = useState('');
+  const [newHackathonStatus, setNewHackathonStatus] = useState('Upcoming');
   const [newHackathonDeadline, setNewHackathonDeadline] = useState('');
   const [newHackathonSaving, setNewHackathonSaving] = useState(false);
   const [joinCodeInput, setJoinCodeInput] = useState('');
@@ -543,6 +553,7 @@ function App() {
   function addWorkspace() {
     setWorkspaceModalMode('create');
     setNewHackathonName('');
+    setNewHackathonStatus('Upcoming');
     setNewHackathonDeadline('');
     setError('');
     setNewHackathonOpen(true);
@@ -564,6 +575,7 @@ function App() {
       const item = await createHackathon({
         id: crypto.randomUUID(),
         name: newHackathonName.trim(),
+        status: newHackathonStatus,
         deadline: newHackathonDeadline || null,
         notes: '',
         links: [],
@@ -576,6 +588,28 @@ function App() {
       setError(err.message);
     } finally {
       setNewHackathonSaving(false);
+    }
+  }
+
+  async function updateStatus(nextStatus) {
+    if (!current || !canEdit || current.status === nextStatus) return;
+    setError('');
+    const prevStatus = current.status || 'Upcoming';
+    setWorkspaces((rows) =>
+      rows.map((ws) => (ws.id === current.id ? { ...ws, status: nextStatus } : ws))
+    );
+    try {
+      const updated = await updateHackathon(current.id, { status: nextStatus });
+      setWorkspaces((rows) =>
+        rows.map((ws) => (ws.id === current.id ? { ...ws, ...updated } : ws))
+      );
+      setMessage(`Status set to ${nextStatus}`);
+      touchLastEdited(current.id);
+    } catch (err) {
+      setWorkspaces((rows) =>
+        rows.map((ws) => (ws.id === current.id ? { ...ws, status: prevStatus } : ws))
+      );
+      setError(`Could not update status: ${err.message}`);
     }
   }
 
@@ -1255,102 +1289,134 @@ function App() {
                   </div>
                 </div>
               ) : (
-                <div className="overview-grid">
-                  {workspaces
-                    .filter((item) =>
-                      item.name.toLowerCase().includes(searchQuery.trim().toLowerCase())
-                    )
-                    .map((item) => {
-                      const doneCount = CHECKLIST_ITEMS.filter(
-                        (m) => item.milestones?.[m.key]
-                      ).length;
-                      const roleLabel =
-                        item.user_id === session.user.id
-                          ? 'Owner'
-                          : item.access_role || 'Collaborator';
+                <>
+                  <div className="status-filter-bar" role="tablist" aria-label="Filter by status">
+                    {['All', ...HACKATHON_STATUSES].map((tab) => {
+                      const count =
+                        tab === 'All'
+                          ? workspaces.length
+                          : workspaces.filter(
+                              (w) => (w.status || 'Upcoming') === tab
+                            ).length;
                       return (
-                        <article
-                          key={item.id}
-                          className="overview-card"
-                          role="button"
-                          tabIndex={0}
-                          onClick={() => openHackathon(item.id)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ' ') {
-                              e.preventDefault();
-                              openHackathon(item.id);
-                            }
-                          }}
+                        <button
+                          key={tab}
+                          type="button"
+                          role="tab"
+                          aria-selected={statusFilter === tab}
+                          className={`status-filter-tab ${statusFilter === tab ? 'active' : ''}`}
+                          onClick={() => setStatusFilter(tab)}
                         >
-                          <div className="overview-card-top">
-                            <div className="overview-card-badges">
-                              <span className="role-pill">{roleLabel}</span>
-                              {item.join_code && (
-                                <span className="overview-code-chip" title="Hackathon join code">
-                                  {item.join_code}
-                                </span>
-                              )}
-                              {(item.teams || []).map((t) => (
-                                <span key={t.id} className="overview-team-chip">
-                                  <Users size={10} /> {t.name}
-                                </span>
-                              ))}
-                            </div>
-                            {item.deadline ? (
-                              <span className="overview-deadline">
-                                <CalendarDays size={12} /> {formatDeadline(item.deadline)}
-                              </span>
-                            ) : (
-                              <span className="overview-no-deadline">No deadline</span>
-                            )}
-                          </div>
-
-                          <h2 className="overview-card-title">{item.name}</h2>
-
-                          <div className="overview-checklist">
-                            <div className="overview-checklist-meta">
-                              <span>Checklist</span>
-                              <b>
-                                {doneCount}/{CHECKLIST_ITEMS.length}
-                              </b>
-                            </div>
-                            <div className="overview-chips">
-                              {CHECKLIST_ITEMS.map((m) => {
-                                const done = Boolean(item.milestones?.[m.key]);
-                                return (
-                                  <span
-                                    key={m.key}
-                                    className={`overview-chip ${done ? 'is-done' : ''}`}
-                                  >
-                                    {done && <Check size={10} />}
-                                    {m.label}
-                                  </span>
-                                );
-                              })}
-                            </div>
-                          </div>
-
-                          <div className="overview-card-foot">
-                            <small>
-                              <Clock3 size={12} />{' '}
-                              {formatLastEdited(item.updated_at || item.created_at)}
-                            </small>
-                            <span className="overview-open">
-                              Open <ArrowRight size={14} />
-                            </span>
-                          </div>
-                        </article>
+                          <span>{tab}</span>
+                          <span className="status-filter-count">{count}</span>
+                        </button>
                       );
                     })}
+                  </div>
+                  <div className="overview-grid">
+                    {workspaces
+                      .filter(
+                        (item) =>
+                          (statusFilter === 'All' ||
+                            (item.status || 'Upcoming') === statusFilter) &&
+                          item.name.toLowerCase().includes(searchQuery.trim().toLowerCase())
+                      )
+                      .map((item) => {
+                        const doneCount = CHECKLIST_ITEMS.filter(
+                          (m) => item.milestones?.[m.key]
+                        ).length;
+                        const roleLabel =
+                          item.user_id === session.user.id
+                            ? 'Owner'
+                            : item.access_role || 'Collaborator';
+                        const statusLabel = item.status || 'Upcoming';
+                        return (
+                          <article
+                            key={item.id}
+                            className="overview-card"
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => openHackathon(item.id)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                openHackathon(item.id);
+                              }
+                            }}
+                          >
+                            <div className="overview-card-top">
+                              <div className="overview-card-badges">
+                                <span className={`status-badge ${getStatusClass(statusLabel)}`}>
+                                  {statusLabel}
+                                </span>
+                                <span className="role-pill">{roleLabel}</span>
+                                {item.join_code && (
+                                  <span className="overview-code-chip" title="Hackathon join code">
+                                    {item.join_code}
+                                  </span>
+                                )}
+                                {(item.teams || []).map((t) => (
+                                  <span key={t.id} className="overview-team-chip">
+                                    <Users size={10} /> {t.name}
+                                  </span>
+                                ))}
+                              </div>
+                              {item.deadline ? (
+                                <span className="overview-deadline">
+                                  <CalendarDays size={12} /> {formatDeadline(item.deadline)}
+                                </span>
+                              ) : (
+                                <span className="overview-no-deadline">No deadline</span>
+                              )}
+                            </div>
 
-                  <button type="button" className="overview-add-card" onClick={addWorkspace}>
-                    <span className="overview-add-icon">
-                      <Plus size={20} />
-                    </span>
-                    <b>New hackathon</b>
-                    <small>Start tracking a new event</small>
-                  </button>
-                </div>
+                            <h2 className="overview-card-title">{item.name}</h2>
+
+                            <div className="overview-checklist">
+                              <div className="overview-checklist-meta">
+                                <span>Checklist</span>
+                                <b>
+                                  {doneCount}/{CHECKLIST_ITEMS.length}
+                                </b>
+                              </div>
+                              <div className="overview-chips">
+                                {CHECKLIST_ITEMS.map((m) => {
+                                  const done = Boolean(item.milestones?.[m.key]);
+                                  return (
+                                    <span
+                                      key={m.key}
+                                      className={`overview-chip ${done ? 'is-done' : ''}`}
+                                    >
+                                      {done && <Check size={10} />}
+                                      {m.label}
+                                    </span>
+                                  );
+                                })}
+                              </div>
+                            </div>
+
+                            <div className="overview-card-foot">
+                              <small>
+                                <Clock3 size={12} />{' '}
+                                {formatLastEdited(item.updated_at || item.created_at)}
+                              </small>
+                              <span className="overview-open">
+                                Open <ArrowRight size={14} />
+                              </span>
+                            </div>
+                          </article>
+                        );
+                      })}
+
+                    <button type="button" className="overview-add-card" onClick={addWorkspace}>
+                      <span className="overview-add-icon">
+                        <Plus size={20} />
+                      </span>
+                      <b>New hackathon</b>
+                      <small>Start tracking a new event</small>
+                    </button>
+                  </div>
+                </>
               )}
             </div>
           ) : (
@@ -1392,6 +1458,23 @@ function App() {
                           .catch((err) => setError(err.message))
                       }
                     />
+                    <div className="status-selector" role="group" aria-label="Hackathon status">
+                      {HACKATHON_STATUSES.map((opt) => {
+                        const active = (current.status || 'Upcoming') === opt;
+                        return (
+                          <button
+                            key={opt}
+                            type="button"
+                            disabled={!canEdit}
+                            aria-pressed={active}
+                            className={`status-pill-btn ${getStatusClass(opt)} ${active ? 'active' : ''}`}
+                            onClick={() => updateStatus(opt)}
+                          >
+                            {opt}
+                          </button>
+                        );
+                      })}
+                    </div>
                     <div className={`deadline-pill ${current.deadline ? 'has-date' : ''}`}>
                       <CalendarDays size={14} />
                       <span className="deadline-label">Deadline</span>
@@ -2178,6 +2261,24 @@ function App() {
                     value={newHackathonName}
                     onChange={(e) => setNewHackathonName(e.target.value)}
                   />
+                </label>
+                <label>
+                  Status
+                  <div className="modal-status-picker" role="group" aria-label="New hackathon status">
+                    {HACKATHON_STATUSES.map((opt) => (
+                      <button
+                        key={opt}
+                        type="button"
+                        aria-pressed={newHackathonStatus === opt}
+                        className={`status-pill-btn ${getStatusClass(opt)} ${
+                          newHackathonStatus === opt ? 'active' : ''
+                        }`}
+                        onClick={() => setNewHackathonStatus(opt)}
+                      >
+                        {opt}
+                      </button>
+                    ))}
+                  </div>
                 </label>
                 <label>
                   Deadline (optional)

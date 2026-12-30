@@ -792,3 +792,34 @@ drop policy if exists "team_hackathons_delete_editor" on public.team_hackathons;
 create policy "team_hackathons_delete_editor"
   on public.team_hackathons for delete to authenticated
   using (public.can_edit_team(team_id));
+
+-- Hackathon lifecycle status: Upcoming, Going on, Past.
+do $$
+declare
+  c record;
+begin
+  for c in
+    select conname
+    from pg_constraint
+    where conrelid = 'public.hackathons'::regclass
+      and contype = 'c'
+      and pg_get_constraintdef(oid) ilike '%status%'
+  loop
+    execute format('alter table public.hackathons drop constraint if exists %I', c.conname);
+  end loop;
+end $$;
+
+update public.hackathons
+set status = case
+  when status in ('Upcoming', 'Going on', 'Past') then status
+  when status = 'In progress' then 'Going on'
+  when status = 'Completed' then 'Past'
+  else 'Upcoming'
+end;
+
+alter table public.hackathons
+  alter column status set default 'Upcoming';
+
+alter table public.hackathons
+  add constraint hackathons_status_check
+  check (status in ('Upcoming', 'Going on', 'Past'));

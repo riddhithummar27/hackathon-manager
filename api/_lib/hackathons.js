@@ -2,12 +2,12 @@ import { logActivity } from './activity.js';
 import {
   errorJson,
   generateJoinCode,
+  HACKATHON_STATUSES,
   mapSupabaseError,
+  normalizeHackathonStatus,
   normalizeMilestones,
   parseDeadline,
 } from './supabase.js';
-
-const ALLOWED_STATUSES = ['Planning', 'In progress', 'Completed'];
 
 export async function createHackathonRecord(supabase, user, input) {
   const name = String(input?.name || '').trim();
@@ -22,9 +22,15 @@ export async function createHackathonRecord(supabase, user, input) {
   if (!deadlineCheck.valid) {
     return { errorResponse: errorJson('Invalid deadline date. Expected YYYY-MM-DD.', 400) };
   }
+  if (input?.status !== undefined && input?.status !== null && input?.status !== '') {
+    const normalized = normalizeHackathonStatus(input.status);
+    if (!HACKATHON_STATUSES.includes(input.status) && normalized === 'Upcoming' && input.status !== 'Planning') {
+      return { errorResponse: errorJson('Status must be Upcoming, Going on, or Past.', 400) };
+    }
+  }
 
   const id = String(input?.id || '').trim() || crypto.randomUUID();
-  const status = ALLOWED_STATUSES.includes(input?.status) ? input.status : 'Planning';
+  const status = normalizeHackathonStatus(input?.status);
 
   let data = null;
   let error = null;

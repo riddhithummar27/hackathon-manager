@@ -46,6 +46,7 @@ export async function addHackathonsToTeam(supabase, user, teamId, { newHackathon
     const created = await createHackathonRecord(supabase, user, {
       id: crypto.randomUUID(),
       name,
+      status: item?.status,
       deadline: item?.deadline || null,
       notes: '',
       links: [],
@@ -158,7 +159,7 @@ export async function enrichTeamsList(supabase, user, rawTeams) {
       .order('created_at'),
     supabase
       .from('team_hackathons')
-      .select('team_id,hackathon_id,created_at,hackathons(id,name,deadline,milestones,join_code,updated_at,user_id)')
+      .select('team_id,hackathon_id,created_at,hackathons(id,name,status,deadline,milestones,join_code,updated_at,user_id)')
       .in('team_id', teamIds)
       .order('created_at', { ascending: false }),
   ]);

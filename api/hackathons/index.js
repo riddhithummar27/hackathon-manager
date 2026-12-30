@@ -3,6 +3,7 @@ import {
   errorJson,
   json,
   mapSupabaseError,
+  normalizeHackathonStatus,
   normalizeMilestones,
   readJson,
   requireAuth,
@@ -83,6 +84,7 @@ export async function GET(request) {
 
     const enriched = workspaces.map((item) => ({
       ...item,
+      status: normalizeHackathonStatus(item.status),
       milestones: normalizeMilestones(item.milestones),
       teams: teamsByHackathon.get(item.id) || [],
       access_role:

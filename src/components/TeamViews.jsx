@@ -15,6 +15,14 @@ import {
   X,
 } from 'lucide-react';
 
+const STATUS_OPTIONS = ['Upcoming', 'Going on', 'Past'];
+
+function getStatusClass(status) {
+  if (status === 'Going on') return 'is-going-on';
+  if (status === 'Past') return 'is-past';
+  return 'is-upcoming';
+}
+
 function getTone(name) {
   const tones = ['tone-sage', 'tone-lilac', 'tone-peach', 'tone-sky', 'tone-rose'];
   const text = String(name || 'M').toLowerCase();
@@ -273,14 +281,14 @@ export function TeamDetailView({
   const [memberBusy, setMemberBusy] = useState(false);
 
   const [enterOpen, setEnterOpen] = useState(false);
-  const [newHackRows, setNewHackRows] = useState([{ name: '', deadline: '' }]);
+  const [newHackRows, setNewHackRows] = useState([{ name: '', deadline: '', status: 'Upcoming' }]);
   const [selectedExistingIds, setSelectedExistingIds] = useState([]);
   const [enterBusy, setEnterBusy] = useState(false);
 
   useEffect(() => {
     setNameDraft(team.name);
     setEnterOpen(false);
-    setNewHackRows([{ name: '', deadline: '' }]);
+    setNewHackRows([{ name: '', deadline: '', status: 'Upcoming' }]);
     setSelectedExistingIds([]);
   }, [team.id, team.name]);
 
@@ -317,7 +325,11 @@ export function TeamDetailView({
     e.preventDefault();
     const cleanedNew = newHackRows
       .filter((r) => r.name.trim())
-      .map((r) => ({ name: r.name.trim(), deadline: r.deadline || null }));
+      .map((r) => ({
+        name: r.name.trim(),
+        deadline: r.deadline || null,
+        status: r.status || 'Upcoming',
+      }));
     if (!cleanedNew.length && !selectedExistingIds.length) return;
     setEnterBusy(true);
     const ok = await onEnterHackathons(team.id, {
@@ -326,7 +338,7 @@ export function TeamDetailView({
     });
     setEnterBusy(false);
     if (ok) {
-      setNewHackRows([{ name: '', deadline: '' }]);
+      setNewHackRows([{ name: '', deadline: '', status: 'Upcoming' }]);
       setSelectedExistingIds([]);
       setEnterOpen(false);
     }
@@ -418,7 +430,10 @@ export function TeamDetailView({
                   type="button"
                   className="quiet-button note-btn"
                   onClick={() =>
-                    setNewHackRows((rows) => [...rows, { name: '', deadline: '' }])
+                    setNewHackRows((rows) => [
+                      ...rows,
+                      { name: '', deadline: '', status: 'Upcoming' },
+                    ])
                   }
                 >
                   <Plus size={13} /> Add another hackathon
@@ -426,7 +441,7 @@ export function TeamDetailView({
               </div>
               <div className="dynamic-rows">
                 {newHackRows.map((row, idx) => (
-                  <div className="dynamic-row" key={idx}>
+                  <div className="dynamic-row dynamic-row-hack" key={idx}>
                     <input
                       type="text"
                       aria-label={`New hackathon ${idx + 1} name`}
@@ -440,6 +455,23 @@ export function TeamDetailView({
                         )
                       }
                     />
+                    <select
+                      aria-label={`New hackathon ${idx + 1} status`}
+                      value={row.status || 'Upcoming'}
+                      onChange={(e) =>
+                        setNewHackRows((rows) =>
+                          rows.map((item, i) =>
+                            i === idx ? { ...item, status: e.target.value } : item
+                          )
+                        )
+                      }
+                    >
+                      {STATUS_OPTIONS.map((opt) => (
+                        <option key={opt} value={opt}>
+                          {opt}
+                        </option>
+                      ))}
+                    </select>
                     <input
                       type="date"
                       aria-label={`New hackathon ${idx + 1} deadline`}
@@ -657,7 +689,12 @@ export function TeamDetailView({
                     onClick={() => onOpenHackathon(hack.id)}
                   >
                     <div>
-                      <b>{hack.name}</b>
+                      <b>
+                        {hack.name}{' '}
+                        <span className={`status-badge ${getStatusClass(hack.status)}`}>
+                          {hack.status || 'Upcoming'}
+                        </span>
+                      </b>
                       <small>
                         {hack.deadline ? (
                           <>
@@ -705,7 +742,7 @@ export function CreateTeamModal({
 }) {
   const [teamName, setTeamName] = useState('');
   const [memberRows, setMemberRows] = useState([{ name: '', email: '' }]);
-  const [newHackRows, setNewHackRows] = useState([{ name: '', deadline: '' }]);
+  const [newHackRows, setNewHackRows] = useState([{ name: '', deadline: '', status: 'Upcoming' }]);
   const [selectedExistingIds, setSelectedExistingIds] = useState([]);
   const [note, setNote] = useState('');
 
@@ -713,7 +750,7 @@ export function CreateTeamModal({
     if (open) {
       setTeamName('');
       setMemberRows([{ name: '', email: '' }]);
-      setNewHackRows([{ name: '', deadline: '' }]);
+      setNewHackRows([{ name: '', deadline: '', status: 'Upcoming' }]);
       setSelectedExistingIds([]);
       setNote('');
     }
@@ -748,6 +785,7 @@ export function CreateTeamModal({
         .map((r) => ({
           name: r.name.trim(),
           deadline: r.deadline || null,
+          status: r.status || 'Upcoming',
         })),
       existingHackathonIds: selectedExistingIds,
       sendEmail: true,
@@ -862,44 +900,64 @@ export function CreateTeamModal({
           </div>
 
           <div className="team-subblock">
-            <div className="team-subblock-head">
-              <b>3. Enter hackathons (optional — can add multiple)</b>
-              <button
-                type="button"
-                className="quiet-button note-btn"
-                onClick={() =>
-                  setNewHackRows((rows) => [...rows, { name: '', deadline: '' }])
-                }
-              >
-                <Plus size={13} /> Add hackathon
-              </button>
-            </div>
-            <div className="dynamic-rows">
-              {newHackRows.map((row, idx) => (
-                <div className="dynamic-row" key={idx}>
-                  <input
-                    type="text"
-                    aria-label={`Team hackathon ${idx + 1} name`}
-                    placeholder={`Hackathon ${idx + 1} name (optional)`}
-                    value={row.name}
-                    onChange={(e) =>
-                      setNewHackRows((rows) =>
-                        rows.map((item, i) => (i === idx ? { ...item, name: e.target.value } : item))
-                      )
-                    }
-                  />
-                  <input
-                    type="date"
-                    aria-label={`Team hackathon ${idx + 1} deadline`}
-                    value={row.deadline}
-                    onChange={(e) =>
-                      setNewHackRows((rows) =>
-                        rows.map((item, i) =>
-                          i === idx ? { ...item, deadline: e.target.value } : item
+              <div className="team-subblock-head">
+                <b>3. Enter hackathons (optional — can add multiple)</b>
+                <button
+                  type="button"
+                  className="quiet-button note-btn"
+                  onClick={() =>
+                    setNewHackRows((rows) => [
+                      ...rows,
+                      { name: '', deadline: '', status: 'Upcoming' },
+                    ])
+                  }
+                >
+                  <Plus size={13} /> Add hackathon
+                </button>
+              </div>
+              <div className="dynamic-rows">
+                {newHackRows.map((row, idx) => (
+                  <div className="dynamic-row dynamic-row-hack" key={idx}>
+                    <input
+                      type="text"
+                      aria-label={`Team hackathon ${idx + 1} name`}
+                      placeholder={`Hackathon ${idx + 1} name (optional)`}
+                      value={row.name}
+                      onChange={(e) =>
+                        setNewHackRows((rows) =>
+                          rows.map((item, i) => (i === idx ? { ...item, name: e.target.value } : item))
                         )
-                      )
-                    }
-                  />
+                      }
+                    />
+                    <select
+                      aria-label={`Team hackathon ${idx + 1} status`}
+                      value={row.status || 'Upcoming'}
+                      onChange={(e) =>
+                        setNewHackRows((rows) =>
+                          rows.map((item, i) =>
+                            i === idx ? { ...item, status: e.target.value } : item
+                          )
+                        )
+                      }
+                    >
+                      {STATUS_OPTIONS.map((opt) => (
+                        <option key={opt} value={opt}>
+                          {opt}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="date"
+                      aria-label={`Team hackathon ${idx + 1} deadline`}
+                      value={row.deadline}
+                      onChange={(e) =>
+                        setNewHackRows((rows) =>
+                          rows.map((item, i) =>
+                            i === idx ? { ...item, deadline: e.target.value } : item
+                          )
+                        )
+                      }
+                    />
                   {newHackRows.length > 1 && (
                     <button
                       type="button"

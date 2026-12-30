@@ -5,16 +5,18 @@ import {
   generateJoinCode,
   getHackathonId,
   getUserDisplayName,
+  HACKATHON_STATUSES,
   json,
   mapSupabaseError,
   MILESTONE_KEYS,
+  normalizeHackathonStatus,
   normalizeMilestones,
   parseDeadline,
   readJson,
   requireAuth,
 } from '../../_lib/supabase.js';
 
-const ALLOWED_STATUSES = new Set(['Planning', 'In progress', 'Completed']);
+const ALLOWED_STATUSES = new Set(HACKATHON_STATUSES);
 
 export async function GET(request, context) {
   const auth = await requireAuth(request);
@@ -45,7 +47,11 @@ export async function GET(request, context) {
     }
 
     return json({
-      hackathon: { ...hackathon, milestones: normalizeMilestones(hackathon.milestones) },
+      hackathon: {
+        ...hackathon,
+        status: normalizeHackathonStatus(hackathon.status),
+        milestones: normalizeMilestones(hackathon.milestones),
+      },
       folders: folders || [],
       members: members || [],
       activity,
@@ -144,6 +150,13 @@ export async function PATCH(request, context) {
         action: 'workspace.renamed',
         summary: `${getUserDisplayName(user)} renamed workspace to "${patch.name}"`,
       });
+    } else if (patch.status) {
+      await logActivity(supabase, {
+        hackathonId,
+        user,
+        action: 'status.updated',
+        summary: `${getUserDisplayName(user)} marked hackathon as ${patch.status}`,
+      });
     } else if (patch.milestones) {
       const doneLabels = MILESTONE_KEYS.filter((m) => patch.milestones[m.key]).map((m) => m.label);
       await logActivity(supabase, {
@@ -179,7 +192,13 @@ export async function PATCH(request, context) {
       });
     }
 
-    return json({ hackathon: { ...data, milestones: normalizeMilestones(data.milestones) } });
+    return json({
+      hackathon: {
+        ...data,
+        status: normalizeHackathonStatus(data.status),
+        milestones: normalizeMilestones(data.milestones),
+      },
+    });
   } catch (err) {
     console.error('[PATCH /api/hackathons/:id]', err);
     return errorJson(err?.message || 'Failed to update workspace.', 500);
