@@ -224,3 +224,16 @@
 .status-pill-btn.is-going-on.active{background:#dff5e6;color:#136b35}
 .status-pill-btn.is-past.active{background:#e8e9e3;color:#484d45}
 @media(max-width:640px){.dynamic-row-hack{grid-template-columns:1fr}}
+.pending-count-chip{display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:700;color:#9a5b13;background:#fef3c7;border:1px solid #fde68a;border-radius:999px;padding:2px 8px}
+.pending-requests-panel{margin:0 0 18px;padding:14px 16px;border-radius:14px;background:#fffbeb;border:1px solid #fde68a;display:flex;flex-direction:column;gap:10px}
+.pending-requests-panel.is-modal{margin:0 0 14px}
+.pending-panel-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.pending-title-wrap{display:flex;align-items:center;gap:10px;color:#78350f}
+.pending-title-wrap b{display:block;font-size:14px}
+.pending-title-wrap small{display:block;font-size:12px;color:#92400e;margin-top:2px}
+.pending-list{display:flex;flex-direction:column;gap:8px}
+.pending-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 10px;border-radius:10px;background:#fff;border:1px solid #f3e8c2}
+.pending-user{flex:1;min-width:150px}
+.pending-user b{display:block;font-size:13px;color:#1e261d}
+.pending-user small{display:block;font-size:12px;color:#6c7569}
+.modal-inline-success{margin:0 0 12px;padding:10px 12px;border-radius:10px;background:#eef9f1;border:1px solid #bce8cb;color:#146c35;font-size:13px;font-weight:500;line-height:1.45}

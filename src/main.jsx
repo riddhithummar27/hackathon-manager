@@ -16,15 +16,14 @@ import {
   Layers,
   LayoutGrid,
   LogOut,
-  Mail,
   Pencil,
   Plus,
   RefreshCw,
   Save,
   Search,
-  Send,
   Trash2,
   Upload,
+  UserCheck,
   UserPlus,
   Users,
   X,
@@ -32,7 +31,8 @@ import {
 import { supabase } from './lib/supabase';
 import {
   addTeamHackathons,
-  addTeamMembers,
+  approveCollaborator,
+  approveTeamMember,
   createFolder,
   createHackathon,
   createNote,
@@ -48,9 +48,9 @@ import {
   getNotes,
   getTeams,
   getWorkspaceFiles,
-  inviteCollaborator,
   joinHackathonByCode,
   regenerateJoinCode,
+  regenerateTeamJoinCode,
   removeCollaborator,
   removeTeamHackathon,
   removeTeamMember,
@@ -177,7 +177,6 @@ function App() {
   const [statusFilter, setStatusFilter] = useState('All');
   const [createTeamOpen, setCreateTeamOpen] = useState(false);
   const [createTeamSaving, setCreateTeamSaving] = useState(false);
-  const [teamInviteSummary, setTeamInviteSummary] = useState(null);
   const [folders, setFolders] = useState([]);
   const [folderId, setFolderId] = useState('');
   const [files, setFiles] = useState([]);
@@ -185,13 +184,8 @@ function App() {
   const [notes, setNotes] = useState([]);
   const [newName, setNewName] = useState('');
 
-  const [inviteName, setInviteName] = useState('');
-  const [inviteEmail, setInviteEmail] = useState('');
-  const [inviteRole, setInviteRole] = useState('editor');
-  const [inviteMessage, setInviteMessage] = useState('');
-  const [sendInviteEmail, setSendInviteEmail] = useState(true);
-  const [inviteDelivery, setInviteDelivery] = useState(null);
-  const [inviteSending, setInviteSending] = useState(false);
+  const [requestRoles, setRequestRoles] = useState({});
+  const [joinNotice, setJoinNotice] = useState('');
 
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState('');
@@ -221,11 +215,13 @@ function App() {
   const currentTeam = activeTeamId
     ? teams.find((item) => item.id === activeTeamId) || null
     : null;
+  const pendingMembers = members.filter((member) => member.status === 'pending');
+  const approvedMembers = members.filter((member) => member.status !== 'pending');
   const isOwner = current?.user_id === session?.user?.id;
   const canEdit =
     isOwner ||
     current?.access_role === 'editor' ||
-    members.some(
+    approvedMembers.some(
       (member) =>
         member.email === session?.user?.email?.toLowerCase() && member.role === 'editor'
     );
@@ -366,7 +362,7 @@ function App() {
     setEditingNoteText('');
     setNoteToDelete(null);
     setNotesDeleteStep(0);
-    setInviteDelivery(null);
+    setRequestRoles({});
 
     if (!current?.id) {
       setFolders([]);
@@ -555,6 +551,7 @@ function App() {
     setNewHackathonName('');
     setNewHackathonStatus('Upcoming');
     setNewHackathonDeadline('');
+    setJoinNotice('');
     setError('');
     setNewHackathonOpen(true);
   }
@@ -562,6 +559,7 @@ function App() {
   function openJoinWorkspace() {
     setWorkspaceModalMode('join');
     setJoinCodeInput('');
+    setJoinNotice('');
     setError('');
     setNewHackathonOpen(true);
   }
@@ -583,7 +581,7 @@ function App() {
       setWorkspaces((rows) => [item, ...rows]);
       openHackathon(item.id);
       setNewHackathonOpen(false);
-      setMessage('Workspace created');
+      setMessage(`Workspace created · Code ${item.join_code}`);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -618,9 +616,29 @@ function App() {
     const cleaned = joinCodeInput.trim();
     if (!cleaned || !session?.user) return;
     setError('');
+    setJoinNotice('');
     setJoinCodeSaving(true);
     try {
       const result = await joinHackathonByCode(cleaned);
+      if (result.pending || result.status === 'pending') {
+        const noticeText = result.alreadyRequested
+          ? `Join request already sent for "${result.name}". Waiting for the admin to accept.`
+          : `Join request sent for "${result.name}". Access unlocks once the admin accepts your request.`;
+        setJoinNotice(noticeText);
+        setJoinCodeInput('');
+        setMessage(noticeText);
+        return;
+      }
+
+      if (result.kind === 'team' && result.team) {
+        await refreshAllData();
+        setNewHackathonOpen(false);
+        setJoinCodeInput('');
+        openTeam(result.team.id);
+        setMessage(`Opened "${result.team.name}"`);
+        return;
+      }
+
       const item = result.hackathon;
       if (item) {
         setWorkspaces((rows) => [item, ...rows.filter((ws) => ws.id !== item.id)]);
@@ -763,68 +781,18 @@ function App() {
     }
   }
 
-  async function sendInvite(event) {
-    event.preventDefault();
-    if (!current || !inviteEmail.trim()) return;
+  async function acceptMember(email, role = 'editor') {
+    if (!current || !isOwner) return;
     setError('');
-    setInviteSending(true);
     try {
-      const result = await inviteCollaborator(current.id, {
-        email: inviteEmail,
-        name: inviteName,
-        role: inviteRole,
-        sendEmail: sendInviteEmail,
-        message: inviteMessage,
-      });
-      const member = result.member;
-      const delivery = result.emailDelivery;
-      setMembers((rows) => [...rows, member]);
-      setInviteName('');
-      setInviteEmail('');
-      setInviteMessage('');
-      setInviteDelivery(delivery || null);
-
-      if (delivery?.sent) {
-        setMessage(`Invite email sent to ${member.email} (from ${delivery.inviterEmail})`);
-      } else if (delivery?.requested) {
-        setMessage(
-          `Access added for ${member.email}. Click "Send via Gmail" in the dialog to deliver the email.`
-        );
-      } else {
-        setMessage(`Added ${member.name || member.email} as ${member.role}`);
-      }
+      const updated = await approveCollaborator(current.id, email, role);
+      setMembers((rows) =>
+        rows.map((member) => (member.email === email ? updated : member))
+      );
+      setMessage(`Accepted ${updated.name || email} (${updated.role})`);
       touchLastEdited(current.id);
     } catch (e) {
       setError(e.message);
-    } finally {
-      setInviteSending(false);
-    }
-  }
-
-  async function sendSupabaseSignInLink(emailAddress) {
-    if (!supabase || !emailAddress) return;
-    setError('');
-    const { error: otpErr } = await supabase.auth.signInWithOtp({
-      email: emailAddress,
-      options: {
-        shouldCreateUser: true,
-        emailRedirectTo: `${window.location.origin}/auth`,
-      },
-    });
-    if (otpErr) {
-      setError(`Could not send Supabase sign-in link: ${otpErr.message}`);
-      return;
-    }
-    setMessage(`Sent sign-in link to ${emailAddress}`);
-  }
-
-  async function copyInviteDetails(delivery) {
-    if (!delivery?.inviteText) return;
-    try {
-      await navigator.clipboard.writeText(delivery.inviteText);
-      setMessage('Invite message copied to clipboard');
-    } catch {
-      setError('Could not access clipboard');
     }
   }
 
@@ -881,32 +849,23 @@ function App() {
       await refreshAllData();
       setCreateTeamOpen(false);
       const created = result.team;
-      if (result.emailDeliveries?.length) {
-        setTeamInviteSummary({
-          teamId: created.id,
-          teamName: created.name,
-          emailDeliveries: result.emailDeliveries,
-          batchGmailUrl: result.batchGmailUrl,
-          batchMailtoUrl: result.batchMailtoUrl,
-          batchInviteText: result.batchInviteText,
-        });
-      } else {
-        setTeamInviteSummary(null);
-      }
       if (created?.id) openTeam(created.id);
-      const sentCount = (result.emailDeliveries || []).filter((d) => d.sent).length;
-      const totalInvited = result.emailDeliveries?.length || 0;
-      if (sentCount > 0 && sentCount === totalInvited) {
-        setMessage(`Created "${created.name}" and sent ${sentCount} invite email(s)!`);
-      } else if (totalInvited > 0) {
-        setMessage(`Created "${created.name}" with ${totalInvited} member(s) invited.`);
-      } else {
-        setMessage(`Created team "${created.name}"`);
-      }
+      setMessage(`Created team "${created.name}" · Code ${created.join_code}`);
     } catch (err) {
       setError(err.message);
     } finally {
       setCreateTeamSaving(false);
+    }
+  }
+
+  async function handleRotateTeamCode(teamId) {
+    setError('');
+    try {
+      const updated = await regenerateTeamJoinCode(teamId);
+      setTeams((rows) => rows.map((t) => (t.id === teamId ? updated : t)));
+      setMessage(`New team code: ${updated.join_code}`);
+    } catch (err) {
+      setError(err.message);
     }
   }
 
@@ -929,7 +888,6 @@ function App() {
     try {
       await deleteTeam(team.id);
       await refreshAllData();
-      setTeamInviteSummary(null);
       openAllTeams();
       setMessage(`Deleted team "${team.name}"`);
     } catch (err) {
@@ -937,31 +895,23 @@ function App() {
     }
   }
 
-  async function handleAddTeamMember(teamId, payload) {
+  async function handleApproveTeamMember(teamId, email, role = 'editor') {
     setError('');
     try {
-      const result = await addTeamMembers(teamId, { ...payload, sendEmail: true });
-      setTeams((rows) => rows.map((t) => (t.id === teamId ? result.team : t)));
-      if (result.emailDeliveries?.length) {
-        setTeamInviteSummary({
-          teamId,
-          teamName: result.team.name,
-          emailDeliveries: result.emailDeliveries,
-          batchGmailUrl: result.batchGmailUrl,
-          batchMailtoUrl: result.batchMailtoUrl,
-          batchInviteText: result.batchInviteText,
-        });
-      }
-      const delivery = result.emailDeliveries?.[0];
-      setMessage(
-        delivery?.sent
-          ? `Sent team invitation to ${delivery.toEmail}`
-          : `Added ${payload.email} to ${result.team.name}`
+      const updated = await approveTeamMember(teamId, email, role);
+      setTeams((rows) =>
+        rows.map((t) =>
+          t.id === teamId
+            ? {
+                ...t,
+                members: (t.members || []).map((m) => (m.email === email ? updated : m)),
+              }
+            : t
+        )
       );
-      return true;
+      setMessage(`Accepted ${updated.name || email} (${updated.role})`);
     } catch (err) {
       setError(err.message);
-      return false;
     }
   }
 
@@ -1028,11 +978,11 @@ function App() {
     }
   }
 
-  async function copyPlainText(text) {
+  async function copyPlainText(text, customMessage = 'Copied to clipboard') {
     if (!text) return;
     try {
       await navigator.clipboard.writeText(text);
-      setMessage('Copied to clipboard');
+      setMessage(customMessage);
     } catch {
       setError('Could not access clipboard');
     }
@@ -1142,7 +1092,12 @@ function App() {
           )}
           {current && (
             <button className="team-link" onClick={() => setTeamOpen(true)}>
-              <Users size={16} /> Team & access <span>{members.length}</span>
+              <Users size={16} /> Team &amp; requests{' '}
+              <span>
+                {isOwner && pendingMembers.length > 0
+                  ? `${pendingMembers.length} pending`
+                  : approvedMembers.length}
+              </span>
             </button>
           )}
 
@@ -1193,6 +1148,7 @@ function App() {
             <TeamsOverviewView
               teams={teams}
               onOpenCreateTeam={openCreateTeamModal}
+              onOpenJoinCode={openJoinWorkspace}
               onOpenTeam={openTeam}
             />
           ) : route.view === 'team' ? (
@@ -1211,16 +1167,12 @@ function App() {
                 session={session}
                 currentUserName={currentUserName}
                 allHackathons={workspaces}
-                inviteSummary={
-                  teamInviteSummary?.teamId === currentTeam.id ? teamInviteSummary : null
-                }
-                onDismissInviteSummary={() => setTeamInviteSummary(null)}
                 onCopyText={copyPlainText}
-                onSendLoginLink={sendSupabaseSignInLink}
+                onRotateTeamCode={handleRotateTeamCode}
                 onBackToTeams={openAllTeams}
                 onRenameTeam={handleRenameTeam}
                 onDeleteTeam={handleDeleteTeam}
-                onAddMember={handleAddTeamMember}
+                onApproveMember={handleApproveTeamMember}
                 onChangeMemberRole={handleChangeTeamRole}
                 onRemoveMember={handleRemoveTeamMember}
                 onEnterHackathons={handleEnterTeamHackathons}
@@ -1541,7 +1493,10 @@ function App() {
                 </div>
                 <div className="header-buttons">
                   <button className="quiet-button" onClick={() => setTeamOpen(true)}>
-                    <Users size={16} /> Team & Invite
+                    <Users size={16} /> Team &amp; Requests
+                    {isOwner && pendingMembers.length > 0 && (
+                      <span className="pending-count-chip">{pendingMembers.length}</span>
+                    )}
                   </button>
                   {isOwner && (
                     <button
@@ -1554,6 +1509,71 @@ function App() {
                   )}
                 </div>
               </div>
+
+              {isOwner && pendingMembers.length > 0 && (
+                <section className="pending-requests-panel" aria-label="Pending join requests">
+                  <div className="pending-panel-head">
+                    <div className="pending-title-wrap">
+                      <UserCheck size={16} />
+                      <div>
+                        <b>
+                          {pendingMembers.length} pending join request
+                          {pendingMembers.length === 1 ? '' : 's'}
+                        </b>
+                        <small>
+                          Teammates entered code <code>{current.join_code}</code> — accept or
+                          decline below.
+                        </small>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="pending-list">
+                    {pendingMembers.map((req) => {
+                      const label = req.name || req.email.split('@')[0];
+                      const chosenRole = requestRoles[req.email] || 'editor';
+                      return (
+                        <div className="pending-row" key={req.email}>
+                          <span className={`member-avatar ${getAuthorTone(label)}`}>
+                            {label.slice(0, 1).toUpperCase()}
+                          </span>
+                          <div className="pending-user">
+                            <b>{label}</b>
+                            <small>{req.email}</small>
+                          </div>
+                          <select
+                            className="role-select"
+                            aria-label={`Approval role for ${req.email}`}
+                            value={chosenRole}
+                            onChange={(e) =>
+                              setRequestRoles((prev) => ({
+                                ...prev,
+                                [req.email]: e.target.value,
+                              }))
+                            }
+                          >
+                            <option value="editor">editor</option>
+                            <option value="viewer">viewer</option>
+                          </select>
+                          <button
+                            type="button"
+                            className="main-button note-btn"
+                            onClick={() => acceptMember(req.email, chosenRole)}
+                          >
+                            <Check size={14} /> Accept
+                          </button>
+                          <button
+                            type="button"
+                            className="quiet-button note-btn danger-btn"
+                            onClick={() => revoke(req.email)}
+                          >
+                            <X size={14} /> Decline
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
 
               <section className="checklist-panel" aria-label="Hackathon checklist">
                 <div className="checklist-head">
@@ -1880,8 +1900,8 @@ function App() {
           <section className="team-dialog" role="dialog" aria-modal="true" aria-labelledby="team-heading">
             <div className="dialog-head">
               <div>
-                <span className="small-kicker">EMAIL COLLABORATION</span>
-                <h2 id="team-heading">Team & invites</h2>
+                <span className="small-kicker">JOIN CODE &amp; ADMIN APPROVAL</span>
+                <h2 id="team-heading">Team &amp; Requests</h2>
               </div>
               <button
                 className="icon-button"
@@ -1894,7 +1914,7 @@ function App() {
             {current.join_code && (
               <div className="share-code-box">
                 <div>
-                  <span className="small-kicker">JOIN CODE</span>
+                  <span className="small-kicker">HACKATHON JOIN CODE</span>
                   <div className="share-code-row">
                     <code className="share-code-value">{current.join_code}</code>
                     <button
@@ -1916,9 +1936,64 @@ function App() {
                     )}
                   </div>
                   <small className="share-code-hint">
-                    Anyone signed into Hackbase can use this code under Join with code to
-                    collaborate here.
+                    Share this code with teammates. Once they enter it under Join with code, accept
+                    their request below.
                   </small>
+                </div>
+              </div>
+            )}
+            {isOwner && pendingMembers.length > 0 && (
+              <div className="pending-requests-panel is-modal">
+                <div className="pending-panel-head">
+                  <div className="pending-title-wrap">
+                    <UserCheck size={15} />
+                    <b>Pending requests ({pendingMembers.length})</b>
+                  </div>
+                </div>
+                <div className="pending-list">
+                  {pendingMembers.map((req) => {
+                    const label = req.name || req.email.split('@')[0];
+                    const chosenRole = requestRoles[req.email] || 'editor';
+                    return (
+                      <div className="pending-row" key={req.email}>
+                        <span className={`member-avatar ${getAuthorTone(label)}`}>
+                          {label.slice(0, 1).toUpperCase()}
+                        </span>
+                        <div className="pending-user">
+                          <b>{label}</b>
+                          <small>{req.email}</small>
+                        </div>
+                        <select
+                          className="role-select"
+                          aria-label={`Modal role for ${req.email}`}
+                          value={chosenRole}
+                          onChange={(e) =>
+                            setRequestRoles((prev) => ({
+                              ...prev,
+                              [req.email]: e.target.value,
+                            }))
+                          }
+                        >
+                          <option value="editor">editor</option>
+                          <option value="viewer">viewer</option>
+                        </select>
+                        <button
+                          type="button"
+                          className="main-button note-btn"
+                          onClick={() => acceptMember(req.email, chosenRole)}
+                        >
+                          <Check size={13} /> Accept
+                        </button>
+                        <button
+                          type="button"
+                          className="quiet-button note-btn danger-btn"
+                          onClick={() => revoke(req.email)}
+                        >
+                          <X size={13} /> Decline
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -1928,12 +2003,12 @@ function App() {
                   {(isOwner ? currentUserName : current.name || 'H').slice(0, 1).toUpperCase()}
                 </span>
                 <div>
-                  <b>{isOwner ? `${currentUserName} (Owner)` : 'Workspace owner'}</b>
+                  <b>{isOwner ? `${currentUserName} (Admin)` : 'Workspace admin'}</b>
                   <small>{isOwner ? session.user.email : current.user_id}</small>
                 </div>
-                <span className="role-pill">Owner</span>
+                <span className="role-pill">Admin</span>
               </div>
-              {members.map((member) => {
+              {approvedMembers.map((member) => {
                 const label = member.name || member.email.split('@')[0];
                 return (
                   <div className="member-row" key={member.email}>
@@ -1947,9 +2022,8 @@ function App() {
                       </b>
                       <small>
                         {member.role === 'editor'
-                          ? 'Can write notes and upload files'
-                          : 'Can view notes and download'}
-                        {member.invited_by_email ? ` · invited by ${member.invited_by_email}` : ''}
+                          ? 'Approved · can write notes and upload files'
+                          : 'Approved · can view notes and download'}
                       </small>
                     </div>
                     {isOwner ? (
@@ -1977,121 +2051,13 @@ function App() {
                   </div>
                 );
               })}
-              {!members.length && <p className="no-members">No teammates invited yet.</p>}
+              {!approvedMembers.length && (
+                <p className="no-members">
+                  No accepted teammates yet. Share code <code>{current.join_code}</code> to receive
+                  join requests.
+                </p>
+              )}
             </div>
-
-            {isOwner && (
-              <form className="invite-form" onSubmit={sendInvite}>
-                <div className="invite-from-banner">
-                  <Mail size={14} />
-                  <span>
-                    Inviting from logged-in email: <b>{session.user.email}</b>
-                  </span>
-                </div>
-                <label>
-                  Teammate name
-                  <input
-                    type="text"
-                    placeholder="e.g. Riddhi"
-                    value={inviteName}
-                    onChange={(e) => setInviteName(e.target.value)}
-                  />
-                </label>
-                <label>
-                  Access
-                  <select
-                    value={inviteRole}
-                    onChange={(e) => setInviteRole(e.target.value)}
-                  >
-                    <option value="editor">Can edit & write notes</option>
-                    <option value="viewer">Can view & download</option>
-                  </select>
-                </label>
-                <label className="full-span">
-                  Teammate email address
-                  <input
-                    type="email"
-                    required
-                    placeholder="teammate@example.com"
-                    value={inviteEmail}
-                    onChange={(e) => setInviteEmail(e.target.value)}
-                  />
-                </label>
-                <label className="full-span">
-                  Personal note (optional)
-                  <input
-                    type="text"
-                    placeholder="Join our hackathon workspace!"
-                    value={inviteMessage}
-                    onChange={(e) => setInviteMessage(e.target.value)}
-                  />
-                </label>
-                <label className="checkbox-row full-span">
-                  <input
-                    type="checkbox"
-                    checked={sendInviteEmail}
-                    onChange={(e) => setSendInviteEmail(e.target.checked)}
-                  />
-                  <span>
-                    Send invite email from <b>{session.user.email}</b>
-                  </span>
-                </label>
-                <button className="main-button" disabled={inviteSending}>
-                  <Send size={15} />{' '}
-                  {inviteSending ? 'Adding teammate…' : 'Grant access & send invite'}
-                </button>
-              </form>
-            )}
-
-            {inviteDelivery && (
-              <div className={`invite-delivery-box ${inviteDelivery.sent ? '' : 'is-manual'}`}>
-                <div className="delivery-status">
-                  {inviteDelivery.sent ? <Check size={15} /> : <Mail size={15} />}
-                  <span>
-                    {inviteDelivery.sent
-                      ? `Invite email sent to ${inviteDelivery.toEmail} via ${inviteDelivery.provider} (Reply-To: ${inviteDelivery.inviterEmail}).`
-                      : `Access granted to ${inviteDelivery.toEmail}. Automatic server email is not configured yet—send directly via Gmail from ${inviteDelivery.inviterEmail}:`}
-                  </span>
-                </div>
-                {inviteDelivery.error && (
-                  <small className="delivery-error">{inviteDelivery.error}</small>
-                )}
-                <div className="delivery-actions">
-                  <a
-                    className="main-button note-btn"
-                    href={inviteDelivery.gmailComposeUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    <Mail size={14} /> Send via Gmail
-                  </a>
-                  <a
-                    className="quiet-button note-btn"
-                    href={inviteDelivery.mailtoUrl}
-                  >
-                    <Mail size={14} /> Open Mail App
-                  </a>
-                  <button
-                    type="button"
-                    className="quiet-button note-btn"
-                    onClick={() => copyInviteDetails(inviteDelivery)}
-                  >
-                    <Copy size={14} /> Copy invite
-                  </button>
-                  <button
-                    type="button"
-                    className="quiet-button note-btn"
-                    onClick={() => {
-                      const target =
-                        inviteDelivery.toEmail || members[members.length - 1]?.email;
-                      if (target) sendSupabaseSignInLink(target);
-                    }}
-                  >
-                    <Send size={14} /> Send login link
-                  </button>
-                </div>
-              </div>
-            )}
           </section>
         </div>
       )}
@@ -2304,21 +2270,29 @@ function App() {
               </form>
             ) : (
               <form className="new-hackathon-form" onSubmit={submitJoinWorkspace}>
+                {joinNotice && (
+                  <div className="modal-inline-success" role="status">
+                    {joinNotice}
+                  </div>
+                )}
                 <label>
-                  Hackathon code
+                  Hackathon or team code
                   <input
                     autoFocus
                     type="text"
                     required
                     className="join-code-input"
-                    placeholder="e.g. HB-7K9M2X"
+                    placeholder="e.g. HB-7K9M2X or TM-4P8Q2N"
                     value={joinCodeInput}
-                    onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase())}
+                    onChange={(e) => {
+                      setJoinNotice('');
+                      setJoinCodeInput(e.target.value.toUpperCase());
+                    }}
                   />
                 </label>
                 <small className="join-help-text">
-                  Enter the code shared by a teammate to unlock their notes, checklist, and
-                  files immediately.
+                  Enter a hackathon code (<code>HB-...</code>) or team code (<code>TM-...</code>)
+                  shared by the admin. You&apos;ll unlock access once the admin accepts your request.
                 </small>
                 <div className="confirm-actions">
                   <button
@@ -2333,7 +2307,7 @@ function App() {
                     className="main-button"
                     disabled={joinCodeSaving || !joinCodeInput.trim()}
                   >
-                    <KeyRound size={15} /> {joinCodeSaving ? 'Joining…' : 'Join hackathon'}
+                    <KeyRound size={15} /> {joinCodeSaving ? 'Sending request…' : 'Request to join'}
                   </button>
                 </div>
               </form>
@@ -2344,7 +2318,6 @@ function App() {
       <CreateTeamModal
         open={createTeamOpen}
         error={error}
-        sessionEmail={session.user.email}
         existingHackathons={workspaces}
         saving={createTeamSaving}
         onClose={() => setCreateTeamOpen(false)}

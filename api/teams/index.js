@@ -1,17 +1,12 @@
 import {
   errorJson,
-  getUserDisplayName,
+  generateJoinCode,
   json,
   mapSupabaseError,
   readJson,
   requireAuth,
 } from '../_lib/supabase.js';
-import {
-  addHackathonsToTeam,
-  enrichTeamsList,
-  parseSubmittedMembers,
-  sendTeamMemberInvites,
-} from '../_lib/teams.js';
+import { addHackathonsToTeam, enrichTeamsList } from '../_lib/teams.js';
 
 export async function GET(request) {
   const auth = await requireAuth(request);
@@ -52,45 +47,26 @@ export async function POST(request) {
       return errorJson('Team name must be 120 characters or fewer.', 400);
     }
 
-    const parsed = parseSubmittedMembers(body?.members, user.email);
-    if (parsed.errorResponse) return parsed.errorResponse;
-
-    const { data: team, error: teamError } = await supabase
-      .from('teams')
-      .insert({
-        owner_id: user.id,
-        name,
-      })
-      .select()
-      .single();
+    let team = null;
+    let teamError = null;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const result = await supabase
+        .from('teams')
+        .insert({
+          owner_id: user.id,
+          name,
+          join_code: generateJoinCode('TM'),
+        })
+        .select()
+        .single();
+      team = result.data;
+      teamError = result.error;
+      if (!teamError || teamError.code !== '23505') break;
+    }
 
     if (teamError) {
       console.error('[POST /api/teams]', teamError);
       return errorJson(teamError.message, mapSupabaseError(teamError));
-    }
-
-    const inviterEmail = (user.email || '').toLowerCase();
-    let insertedMembers = [];
-    if (parsed.members.length) {
-      const { data: memberRows, error: memberError } = await supabase
-        .from('team_members')
-        .insert(
-          parsed.members.map((m) => ({
-            team_id: team.id,
-            email: m.email,
-            name: m.name,
-            role: m.role,
-            invited_by: user.id,
-            invited_by_email: inviterEmail,
-          }))
-        )
-        .select('team_id,email,name,role,invited_by_email,created_at');
-
-      if (memberError) {
-        await supabase.from('teams').delete().eq('id', team.id);
-        return errorJson(memberError.message, mapSupabaseError(memberError));
-      }
-      insertedMembers = memberRows || [];
     }
 
     const hackResult = await addHackathonsToTeam(supabase, user, team.id, {
@@ -102,29 +78,7 @@ export async function POST(request) {
     }
 
     const [enrichedTeam] = await enrichTeamsList(supabase, user, [team]);
-    const appUrl =
-      String(body?.origin || '').trim() ||
-      request.headers.get('origin') ||
-      'https://hackathon-manager-nine.vercel.app';
-
-    const inviteSummary = await sendTeamMemberInvites({
-      members: insertedMembers,
-      teamName: team.name,
-      hackathons: enrichedTeam?.hackathons || [],
-      user,
-      note: String(body?.message || '').trim().slice(0, 500),
-      appUrl,
-      sendEmail: body?.sendEmail !== false,
-    });
-
-    return json(
-      {
-        team: enrichedTeam,
-        inviterName: getUserDisplayName(user),
-        ...inviteSummary,
-      },
-      201
-    );
+    return json({ team: enrichedTeam }, 201);
   } catch (err) {
     console.error('[POST /api/teams]', err);
     return errorJson(err?.message || 'Failed to create team.', 500);

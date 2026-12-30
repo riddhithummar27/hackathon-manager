@@ -1,5 +1,4 @@
 import { logActivity } from '../../_lib/activity.js';
-import { deliverInviteEmail, EMAIL_RE } from '../../_lib/email.js';
 import {
   errorJson,
   getHackathonId,
@@ -10,6 +9,7 @@ import {
   requireAuth,
 } from '../../_lib/supabase.js';
 
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const ROLES = new Set(['editor', 'viewer']);
 
 export async function GET(request, context) {
@@ -22,7 +22,7 @@ export async function GET(request, context) {
   try {
     const { data, error } = await supabase
       .from('hackathon_members')
-      .select('email,name,role,invited_by_email,created_at')
+      .select('email,name,role,status,invited_by_email,created_at')
       .eq('hackathon_id', hackathonId)
       .order('created_at');
 
@@ -34,95 +34,6 @@ export async function GET(request, context) {
   } catch (err) {
     console.error('[GET /api/hackathons/:id/members]', err);
     return errorJson(err?.message || 'Failed to load collaborators.', 500);
-  }
-}
-
-export async function POST(request, context) {
-  const auth = await requireAuth(request);
-  if (auth.response) return auth.response;
-  const { supabase, user } = auth;
-  const hackathonId = getHackathonId(request, context);
-  if (!hackathonId) return errorJson('Workspace ID is required.', 400);
-
-  try {
-    const body = await readJson(request);
-    const email = String(body?.email || '')
-      .trim()
-      .toLowerCase();
-    const role = String(body?.role || 'editor').toLowerCase();
-    const teammateName = String(body?.name || '').trim() || email.split('@')[0];
-    const sendEmail = body?.sendEmail !== false;
-    const note = String(body?.message || '').trim().slice(0, 500);
-
-    if (!EMAIL_RE.test(email)) {
-      return errorJson('Please provide a valid email address.', 400);
-    }
-    if (!ROLES.has(role)) {
-      return errorJson('Role must be either "editor" or "viewer".', 400);
-    }
-    if (user.email && email === user.email.toLowerCase()) {
-      return errorJson('You are already the owner of this workspace.', 400);
-    }
-
-    const inviterEmail = (user.email || '').toLowerCase();
-    const inviterName = getUserDisplayName(user);
-
-    const { data: ws } = await supabase
-      .from('hackathons')
-      .select('name')
-      .eq('id', hackathonId)
-      .maybeSingle();
-
-    const { data, error } = await supabase
-      .from('hackathon_members')
-      .insert({
-        hackathon_id: hackathonId,
-        email,
-        name: teammateName,
-        role,
-        invited_by: user.id,
-        invited_by_email: inviterEmail,
-      })
-      .select('email,name,role,invited_by_email,created_at')
-      .single();
-
-    if (error) {
-      if (error.code === '23505') {
-        return errorJson(`${email} already has access to this workspace.`, 409);
-      }
-      console.error('[POST /api/hackathons/:id/members]', error);
-      return errorJson(error.message, mapSupabaseError(error));
-    }
-
-    const appUrl =
-      String(body?.origin || '').trim() ||
-      request.headers.get('origin') ||
-      'https://hackathon-manager-nine.vercel.app';
-
-    const delivery = await deliverInviteEmail({
-      toEmail: email,
-      teammateName,
-      inviterName,
-      inviterEmail,
-      kind: 'workspace',
-      targetName: ws?.name || 'Hackbase Workspace',
-      role,
-      note,
-      appUrl,
-      sendEmail,
-    });
-
-    await logActivity(supabase, {
-      hackathonId,
-      user,
-      action: 'member.invited',
-      summary: `${inviterName} granted ${role} access to ${teammateName} (${email})`,
-    });
-
-    return json({ member: data, emailDelivery: delivery }, 201);
-  } catch (err) {
-    console.error('[POST /api/hackathons/:id/members]', err);
-    return errorJson(err?.message || 'Failed to add collaborator.', 500);
   }
 }
 
@@ -138,21 +49,36 @@ export async function PATCH(request, context) {
     const email = String(body?.email || '')
       .trim()
       .toLowerCase();
-    const role = String(body?.role || '').toLowerCase();
 
     if (!EMAIL_RE.test(email)) {
       return errorJson('Valid member email is required.', 400);
     }
-    if (!ROLES.has(role)) {
-      return errorJson('Role must be either "editor" or "viewer".', 400);
+
+    const patch = {};
+    if (body?.role !== undefined) {
+      const role = String(body.role || '').toLowerCase();
+      if (!ROLES.has(role)) {
+        return errorJson('Role must be either "editor" or "viewer".', 400);
+      }
+      patch.role = role;
+    }
+    if (body?.status !== undefined) {
+      if (body.status !== 'approved') {
+        return errorJson('Status can only be approved.', 400);
+      }
+      patch.status = 'approved';
+    }
+
+    if (!Object.keys(patch).length) {
+      return errorJson('No valid fields provided to update.', 400);
     }
 
     const { data, error } = await supabase
       .from('hackathon_members')
-      .update({ role })
+      .update(patch)
       .eq('hackathon_id', hackathonId)
       .eq('email', email)
-      .select('email,name,role,invited_by_email,created_at')
+      .select('email,name,role,status,invited_by_email,created_at')
       .single();
 
     if (error) {
@@ -163,14 +89,17 @@ export async function PATCH(request, context) {
     await logActivity(supabase, {
       hackathonId,
       user,
-      action: 'member.role_updated',
-      summary: `${getUserDisplayName(user)} changed ${email} role to ${role}`,
+      action: patch.status === 'approved' ? 'member.approved' : 'member.role_updated',
+      summary:
+        patch.status === 'approved'
+          ? `${getUserDisplayName(user)} accepted ${email} (${data.role})`
+          : `${getUserDisplayName(user)} changed ${email} role to ${data.role}`,
     });
 
     return json({ member: data });
   } catch (err) {
     console.error('[PATCH /api/hackathons/:id/members]', err);
-    return errorJson(err?.message || 'Failed to update member role.', 500);
+    return errorJson(err?.message || 'Failed to update member.', 500);
   }
 }
 
@@ -211,6 +140,6 @@ export async function DELETE(request, context) {
     return json({ deleted: true, email });
   } catch (err) {
     console.error('[DELETE /api/hackathons/:id/members]', err);
-    return errorJson(err?.message || 'Failed to remove collaborator.', 500);
+    return errorJson(err?.message || 'Failed to remove member.', 500);
   }
 }

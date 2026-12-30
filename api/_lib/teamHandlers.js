@@ -1,19 +1,15 @@
-import { EMAIL_RE } from './email.js';
 import {
   errorJson,
+  generateJoinCode,
   getTeamId,
   json,
   mapSupabaseError,
   readJson,
   requireAuth,
 } from './supabase.js';
-import {
-  addHackathonsToTeam,
-  enrichTeamsList,
-  parseSubmittedMembers,
-  sendTeamMemberInvites,
-  TEAM_ROLES,
-} from './teams.js';
+import { addHackathonsToTeam, enrichTeamsList, TEAM_ROLES } from './teams.js';
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export async function handleTeamGet(request, context) {
   const auth = await requireAuth(request);
@@ -37,13 +33,35 @@ export async function handleTeamPatch(request, context) {
   if (!teamId) return errorJson('Team ID is required.', 400);
 
   const body = await readJson(request);
-  const name = String(body?.name || '').trim();
-  if (!name) return errorJson('Team name cannot be empty.', 400);
-  if (name.length > 120) return errorJson('Team name must be 120 characters or fewer.', 400);
+  const patch = {};
+
+  if (body?.name !== undefined) {
+    const name = String(body.name || '').trim();
+    if (!name) return errorJson('Team name cannot be empty.', 400);
+    if (name.length > 120) return errorJson('Team name must be 120 characters or fewer.', 400);
+    patch.name = name;
+  }
+
+  if (body?.regenerate_join_code === true) {
+    const { data: existing, error: ownerErr } = await supabase
+      .from('teams')
+      .select('owner_id')
+      .eq('id', teamId)
+      .single();
+    if (ownerErr) return errorJson(ownerErr.message, mapSupabaseError(ownerErr));
+    if (existing.owner_id !== user.id) {
+      return errorJson('Only the team admin can generate a new team code.', 403);
+    }
+    patch.join_code = generateJoinCode('TM');
+  }
+
+  if (!Object.keys(patch).length) {
+    return errorJson('No valid fields provided to update.', 400);
+  }
 
   const { data, error } = await supabase
     .from('teams')
-    .update({ name })
+    .update(patch)
     .eq('id', teamId)
     .select()
     .single();
@@ -65,70 +83,6 @@ export async function handleTeamDelete(request, context) {
   return json({ deleted: true, id: teamId });
 }
 
-export async function handleTeamMembersPost(request, context) {
-  const auth = await requireAuth(request);
-  if (auth.response) return auth.response;
-  const { supabase, user } = auth;
-  const teamId = getTeamId(request, context);
-  if (!teamId) return errorJson('Team ID is required.', 400);
-
-  const body = await readJson(request);
-  const rawList = Array.isArray(body?.members)
-    ? body.members
-    : [{ name: body?.name, email: body?.email, role: body?.role || 'editor' }];
-
-  const parsed = parseSubmittedMembers(rawList, user.email);
-  if (parsed.errorResponse) return parsed.errorResponse;
-  if (!parsed.members.length) return errorJson('Please enter at least one teammate email.', 400);
-
-  const { data: teamRow, error: teamErr } = await supabase
-    .from('teams')
-    .select('*')
-    .eq('id', teamId)
-    .single();
-  if (teamErr) return errorJson(teamRow ? 'Forbidden' : teamErr.message, mapSupabaseError(teamErr));
-
-  const inviterEmail = (user.email || '').toLowerCase();
-  const { data: inserted, error: insertErr } = await supabase
-    .from('team_members')
-    .insert(
-      parsed.members.map((m) => ({
-        team_id: teamId,
-        email: m.email,
-        name: m.name,
-        role: m.role,
-        invited_by: user.id,
-        invited_by_email: inviterEmail,
-      }))
-    )
-    .select('team_id,email,name,role,invited_by_email,created_at');
-
-  if (insertErr) {
-    if (insertErr.code === '23505') {
-      return errorJson('One of those teammates is already in this team.', 409);
-    }
-    return errorJson(insertErr.message, mapSupabaseError(insertErr));
-  }
-
-  const [enrichedTeam] = await enrichTeamsList(supabase, user, [teamRow]);
-  const appUrl =
-    String(body?.origin || '').trim() ||
-    request.headers.get('origin') ||
-    'https://hackathon-manager-nine.vercel.app';
-
-  const inviteSummary = await sendTeamMemberInvites({
-    members: inserted || [],
-    teamName: teamRow.name,
-    hackathons: enrichedTeam?.hackathons || [],
-    user,
-    note: String(body?.message || '').trim().slice(0, 500),
-    appUrl,
-    sendEmail: body?.sendEmail !== false,
-  });
-
-  return json({ team: enrichedTeam, addedMembers: inserted || [], ...inviteSummary }, 201);
-}
-
 export async function handleTeamMembersPatch(request, context) {
   const auth = await requireAuth(request);
   if (auth.response) return auth.response;
@@ -138,16 +92,28 @@ export async function handleTeamMembersPatch(request, context) {
 
   const body = await readJson(request);
   const email = String(body?.email || '').trim().toLowerCase();
-  const role = String(body?.role || '').toLowerCase();
   if (!EMAIL_RE.test(email)) return errorJson('Valid member email is required.', 400);
-  if (!TEAM_ROLES.has(role)) return errorJson('Role must be "editor" or "viewer".', 400);
+
+  const patch = {};
+  if (body?.role !== undefined) {
+    const role = String(body.role || '').toLowerCase();
+    if (!TEAM_ROLES.has(role)) return errorJson('Role must be "editor" or "viewer".', 400);
+    patch.role = role;
+  }
+  if (body?.status !== undefined) {
+    if (body.status !== 'approved') return errorJson('Status can only be approved.', 400);
+    patch.status = 'approved';
+  }
+  if (!Object.keys(patch).length) {
+    return errorJson('No valid fields provided to update.', 400);
+  }
 
   const { data, error } = await supabase
     .from('team_members')
-    .update({ role })
+    .update(patch)
     .eq('team_id', teamId)
     .eq('email', email)
-    .select('team_id,email,name,role,invited_by_email,created_at')
+    .select('team_id,email,name,role,status,invited_by_email,created_at')
     .single();
   if (error) return errorJson(error.message, mapSupabaseError(error));
   return json({ member: data });

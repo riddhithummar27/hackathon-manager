@@ -179,14 +179,12 @@ export async function getCollaborators(hackathonId) {
   return data.members || [];
 }
 
-export async function inviteCollaborator(hackathonId, payload) {
-  return apiFetch(`/api/hackathons/${encodeURIComponent(hackathonId)}/members`, {
-    method: 'POST',
-    body: JSON.stringify({
-      ...payload,
-      origin: window.location.origin,
-    }),
+export async function approveCollaborator(hackathonId, email, role = 'editor') {
+  const data = await apiFetch(`/api/hackathons/${encodeURIComponent(hackathonId)}/members`, {
+    method: 'PATCH',
+    body: JSON.stringify({ email, role, status: 'approved' }),
   });
+  return data.member;
 }
 
 export async function updateCollaboratorRole(hackathonId, email, role) {
@@ -217,10 +215,7 @@ export async function getTeams() {
 export async function createTeam(payload) {
   return apiFetch('/api/teams', {
     method: 'POST',
-    body: JSON.stringify({
-      ...payload,
-      origin: window.location.origin,
-    }),
+    body: JSON.stringify(payload),
   });
 }
 
@@ -232,20 +227,22 @@ export async function updateTeam(teamId, patch) {
   return data.team;
 }
 
+export async function regenerateTeamJoinCode(teamId) {
+  return updateTeam(teamId, { regenerate_join_code: true });
+}
+
 export async function deleteTeam(teamId) {
   return apiFetch(`/api/teams/${encodeURIComponent(teamId)}`, {
     method: 'DELETE',
   });
 }
 
-export async function addTeamMembers(teamId, payload) {
-  return apiFetch(`/api/teams/${encodeURIComponent(teamId)}?sub=members`, {
-    method: 'POST',
-    body: JSON.stringify({
-      ...payload,
-      origin: window.location.origin,
-    }),
+export async function approveTeamMember(teamId, email, role = 'editor') {
+  const data = await apiFetch(`/api/teams/${encodeURIComponent(teamId)}?sub=members`, {
+    method: 'PATCH',
+    body: JSON.stringify({ email, role, status: 'approved' }),
   });
+  return data.member;
 }
 
 export async function updateTeamMemberRole(teamId, email, role) {

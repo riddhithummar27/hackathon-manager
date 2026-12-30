@@ -5,11 +5,12 @@ import {
   CalendarDays,
   Check,
   Copy,
+  KeyRound,
   Layers,
-  Mail,
   Plus,
-  Send,
+  RefreshCw,
   Trash2,
+  UserCheck,
   UserPlus,
   Users,
   X,
@@ -44,124 +45,24 @@ function formatDate(dateStr) {
   });
 }
 
-function TeamInviteDeliveryBanner({
-  summary,
-  onCopy,
-  onSendLoginLink,
-  onDismiss,
-}) {
-  if (!summary || !summary.emailDeliveries?.length) return null;
-  const sentCount = summary.emailDeliveries.filter((d) => d.sent).length;
-  const totalCount = summary.emailDeliveries.length;
-
-  return (
-    <section className={`team-delivery-panel ${sentCount === totalCount ? 'is-sent' : ''}`}>
-      <div className="team-delivery-head">
-        <div className="delivery-status">
-          {sentCount === totalCount ? <Check size={16} /> : <Mail size={16} />}
-          <div>
-            <b>
-              {sentCount === totalCount
-                ? `Automatically emailed invitations to all ${totalCount} member${totalCount === 1 ? '' : 's'}`
-                : `${totalCount} team invitation${totalCount === 1 ? '' : 's'} prepared for ${summary.teamName}`}
-            </b>
-            <small>
-              {sentCount === totalCount
-                ? 'Teammates can click the link in their email to sign in and open the team and its hackathons.'
-                : 'Automatic server email (SMTP/Resend) is not configured yet — send in 1 click via Gmail or copy the invite below.'}
-            </small>
-          </div>
-        </div>
-        <button
-          type="button"
-          className="icon-button"
-          aria-label="Dismiss invitation summary"
-          onClick={onDismiss}
-        >
-          <X size={16} />
-        </button>
-      </div>
-
-      {sentCount < totalCount && (
-        <div className="delivery-actions">
-          {summary.batchGmailUrl && (
-            <a
-              className="main-button note-btn"
-              href={summary.batchGmailUrl}
-              target="_blank"
-              rel="noreferrer"
-            >
-              <Mail size={14} /> Send all via Gmail
-            </a>
-          )}
-          {summary.batchMailtoUrl && (
-            <a className="quiet-button note-btn" href={summary.batchMailtoUrl}>
-              <Mail size={14} /> Open Mail App
-            </a>
-          )}
-          {summary.batchInviteText && (
-            <button
-              type="button"
-              className="quiet-button note-btn"
-              onClick={() => onCopy(summary.batchInviteText)}
-            >
-              <Copy size={14} /> Copy invite
-            </button>
-          )}
-        </div>
-      )}
-
-      <div className="team-delivery-list">
-        {summary.emailDeliveries.map((d) => (
-          <div className="team-delivery-row" key={d.toEmail}>
-            <span className="team-delivery-recipient">
-              <b>{d.teammateName || d.toEmail}</b>
-              <small>{d.toEmail}</small>
-            </span>
-            <span className={`team-delivery-pill ${d.sent ? 'is-sent' : ''}`}>
-              {d.sent ? `Sent via ${d.provider}` : 'Ready to send'}
-            </span>
-            {!d.sent && (
-              <div className="team-delivery-row-actions">
-                <a
-                  className="quiet-button note-btn"
-                  href={d.gmailComposeUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  <Mail size={12} /> Gmail
-                </a>
-                <button
-                  type="button"
-                  className="quiet-button note-btn"
-                  onClick={() => onSendLoginLink(d.toEmail)}
-                >
-                  <Send size={12} /> Login link
-                </button>
-              </div>
-            )}
-          </div>
-        ))}
-      </div>
-    </section>
-  );
-}
-
-export function TeamsOverviewView({ teams, onOpenCreateTeam, onOpenTeam }) {
+export function TeamsOverviewView({ teams, onOpenCreateTeam, onOpenJoinCode, onOpenTeam }) {
   return (
     <div className="overview-page">
       <div className="overview-header">
         <div>
-          <span className="small-kicker">TEAM COLLABORATION</span>
+          <span className="small-kicker">TEAM WORKSPACES</span>
           <h1>
             All teams <span className="overview-count">{teams.length}</span>
           </h1>
           <p>
-            Create a team with member names & email IDs, send invitations automatically, and enter
+            Create a team to generate a join code, approve teammate requests as admin, and enter
             multiple hackathons together.
           </p>
         </div>
         <div className="overview-actions">
+          <button type="button" className="quiet-button" onClick={onOpenJoinCode}>
+            <KeyRound size={15} /> Join with code
+          </button>
           <button type="button" className="main-button" onClick={onOpenCreateTeam}>
             <UserPlus size={16} /> Create team
           </button>
@@ -171,19 +72,26 @@ export function TeamsOverviewView({ teams, onOpenCreateTeam, onOpenTeam }) {
       {!teams.length ? (
         <div className="welcome-card">
           <span className="small-kicker">TEAMS</span>
-          <h1>Build your hackathon team once.</h1>
+          <h1>Create a team or join with a code.</h1>
           <p>
-            Add your teammates&apos; names and email addresses, send automatic invitations, and
-            enter multiple hackathons together with shared notes and files.
+            Each team gets its own join code (<code>TM-...</code>). Share it with teammates, accept
+            their join requests, and enter multiple hackathons together.
           </p>
-          <button type="button" className="main-button" onClick={onOpenCreateTeam}>
-            <UserPlus size={16} /> Create your first team
-          </button>
+          <div className="welcome-actions">
+            <button type="button" className="main-button" onClick={onOpenCreateTeam}>
+              <UserPlus size={16} /> Create your first team
+            </button>
+            <button type="button" className="quiet-button" onClick={onOpenJoinCode}>
+              <KeyRound size={16} /> Join with code
+            </button>
+          </div>
         </div>
       ) : (
         <div className="overview-grid">
           {teams.map((team) => {
-            const membersCount = (team.members?.length || 0) + 1;
+            const approvedMembers = (team.members || []).filter((m) => m.status !== 'pending');
+            const pendingCount = (team.members || []).filter((m) => m.status === 'pending').length;
+            const membersCount = approvedMembers.length + 1;
             const hacksCount = team.hackathons?.length || 0;
             return (
               <article
@@ -200,9 +108,19 @@ export function TeamsOverviewView({ teams, onOpenCreateTeam, onOpenTeam }) {
                 }}
               >
                 <div className="overview-card-top">
-                  <span className="role-pill">
-                    {team.access_role === 'owner' ? 'Owner' : team.access_role || 'Member'}
-                  </span>
+                  <div className="overview-card-badges">
+                    <span className="role-pill">
+                      {team.access_role === 'owner' ? 'Admin' : team.access_role || 'Member'}
+                    </span>
+                    {team.join_code && (
+                      <span className="overview-code-chip" title="Team join code">
+                        {team.join_code}
+                      </span>
+                    )}
+                    {pendingCount > 0 && (
+                      <span className="pending-count-chip">{pendingCount} pending</span>
+                    )}
+                  </div>
                   <span className="overview-no-deadline">
                     {membersCount} member{membersCount === 1 ? '' : 's'}
                   </span>
@@ -212,11 +130,11 @@ export function TeamsOverviewView({ teams, onOpenCreateTeam, onOpenTeam }) {
 
                 <div className="team-card-section">
                   <small className="team-card-label">
-                    <Users size={12} /> Teammates
+                    <Users size={12} /> Approved members
                   </small>
                   <div className="overview-chips">
-                    {team.members?.length ? (
-                      team.members.slice(0, 4).map((m) => (
+                    {approvedMembers.length ? (
+                      approvedMembers.slice(0, 4).map((m) => (
                         <span key={m.email} className="overview-chip">
                           {m.name || m.email.split('@')[0]}
                         </span>
@@ -224,8 +142,8 @@ export function TeamsOverviewView({ teams, onOpenCreateTeam, onOpenTeam }) {
                     ) : (
                       <span className="overview-no-deadline">Only you so far</span>
                     )}
-                    {(team.members?.length || 0) > 4 && (
-                      <span className="overview-chip">+{team.members.length - 4} more</span>
+                    {approvedMembers.length > 4 && (
+                      <span className="overview-chip">+{approvedMembers.length - 4} more</span>
                     )}
                   </div>
                 </div>
@@ -247,7 +165,7 @@ export function TeamsOverviewView({ teams, onOpenCreateTeam, onOpenTeam }) {
               <UserPlus size={20} />
             </span>
             <b>Create team</b>
-            <small>Invite members & enter hackathons</small>
+            <small>Generate code &amp; enter hackathons</small>
           </button>
         </div>
       )}
@@ -260,14 +178,12 @@ export function TeamDetailView({
   session,
   currentUserName,
   allHackathons,
-  inviteSummary,
-  onDismissInviteSummary,
   onCopyText,
-  onSendLoginLink,
+  onRotateTeamCode,
   onBackToTeams,
   onRenameTeam,
   onDeleteTeam,
-  onAddMember,
+  onApproveMember,
   onChangeMemberRole,
   onRemoveMember,
   onEnterHackathons,
@@ -275,11 +191,8 @@ export function TeamDetailView({
   onOpenHackathon,
 }) {
   const [nameDraft, setNameDraft] = useState(team.name);
-  const [memberName, setMemberName] = useState('');
-  const [memberEmail, setMemberEmail] = useState('');
-  const [memberRole, setMemberRole] = useState('editor');
-  const [memberBusy, setMemberBusy] = useState(false);
-
+  const [codeRotating, setCodeRotating] = useState(false);
+  const [requestRoles, setRequestRoles] = useState({});
   const [enterOpen, setEnterOpen] = useState(false);
   const [newHackRows, setNewHackRows] = useState([{ name: '', deadline: '', status: 'Upcoming' }]);
   const [selectedExistingIds, setSelectedExistingIds] = useState([]);
@@ -294,25 +207,18 @@ export function TeamDetailView({
 
   const isOwner = team.owner_id === session?.user?.id;
   const canEditTeam = isOwner || team.access_role === 'editor';
+  const pendingMembers = (team.members || []).filter((m) => m.status === 'pending');
+  const approvedMembers = (team.members || []).filter((m) => m.status !== 'pending');
   const linkedIds = new Set((team.hackathons || []).map((h) => h.id));
   const linkableHackathons = (allHackathons || []).filter(
     (h) => !linkedIds.has(h.id) && (h.user_id === session?.user?.id || h.access_role === 'editor')
   );
 
-  async function submitMember(e) {
-    e.preventDefault();
-    if (!memberEmail.trim()) return;
-    setMemberBusy(true);
-    const ok = await onAddMember(team.id, {
-      name: memberName.trim(),
-      email: memberEmail.trim(),
-      role: memberRole,
-    });
-    setMemberBusy(false);
-    if (ok) {
-      setMemberName('');
-      setMemberEmail('');
-    }
+  async function handleRotate() {
+    if (!isOwner || codeRotating) return;
+    setCodeRotating(true);
+    await onRotateTeamCode(team.id);
+    setCodeRotating(false);
   }
 
   function toggleExistingSelection(id) {
@@ -370,10 +276,39 @@ export function TeamDetailView({
                 }
               }}
             />
-            <span className="role-pill">{isOwner ? 'Owner' : team.access_role || 'Member'}</span>
+            <span className="role-pill">{isOwner ? 'Admin' : team.access_role || 'Member'}</span>
+            {team.join_code && (
+              <div className="join-code-pill">
+                <KeyRound size={13} />
+                <span className="join-code-label">Team code</span>
+                <code className="join-code-value">{team.join_code}</code>
+                <button
+                  type="button"
+                  className="code-mini-btn"
+                  title="Copy team code"
+                  aria-label="Copy team code"
+                  onClick={() => onCopyText(team.join_code, `Copied code ${team.join_code}`)}
+                >
+                  <Copy size={12} />
+                </button>
+                {isOwner && (
+                  <button
+                    type="button"
+                    className="code-mini-btn"
+                    title="Generate new team code"
+                    aria-label="Generate new team code"
+                    disabled={codeRotating}
+                    onClick={handleRotate}
+                  >
+                    <RefreshCw size={12} />
+                  </button>
+                )}
+              </div>
+            )}
           </div>
           <p>
-            Members automatically collaborate across every hackathon entered by this team.
+            Share the team code so teammates can request access, accept them as admin, and enter
+            multiple hackathons together.
           </p>
         </div>
         <div className="header-buttons">
@@ -399,12 +334,64 @@ export function TeamDetailView({
         </div>
       </div>
 
-      <TeamInviteDeliveryBanner
-        summary={inviteSummary}
-        onCopy={onCopyText}
-        onSendLoginLink={onSendLoginLink}
-        onDismiss={onDismissInviteSummary}
-      />
+      {isOwner && pendingMembers.length > 0 && (
+        <section className="pending-requests-panel" aria-label="Pending team join requests">
+          <div className="pending-panel-head">
+            <div className="pending-title-wrap">
+              <UserCheck size={16} />
+              <div>
+                <b>
+                  {pendingMembers.length} pending join request
+                  {pendingMembers.length === 1 ? '' : 's'}
+                </b>
+                <small>Accept requests from teammates who entered code {team.join_code}.</small>
+              </div>
+            </div>
+          </div>
+          <div className="pending-list">
+            {pendingMembers.map((req) => {
+              const label = req.name || req.email.split('@')[0];
+              const chosenRole = requestRoles[req.email] || 'editor';
+              return (
+                <div className="pending-row" key={req.email}>
+                  <span className={`member-avatar ${getTone(label)}`}>
+                    {label.slice(0, 1).toUpperCase()}
+                  </span>
+                  <div className="pending-user">
+                    <b>{label}</b>
+                    <small>{req.email}</small>
+                  </div>
+                  <select
+                    className="role-select"
+                    aria-label={`Approval role for ${req.email}`}
+                    value={chosenRole}
+                    onChange={(e) =>
+                      setRequestRoles((prev) => ({ ...prev, [req.email]: e.target.value }))
+                    }
+                  >
+                    <option value="editor">editor</option>
+                    <option value="viewer">viewer</option>
+                  </select>
+                  <button
+                    type="button"
+                    className="main-button note-btn"
+                    onClick={() => onApproveMember(team.id, req.email, chosenRole)}
+                  >
+                    <Check size={14} /> Accept
+                  </button>
+                  <button
+                    type="button"
+                    className="quiet-button note-btn danger-btn"
+                    onClick={() => onRemoveMember(team.id, req.email)}
+                  >
+                    <X size={14} /> Decline
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {enterOpen && canEditTeam && (
         <section className="team-enter-panel" aria-label="Enter multiple hackathons">
@@ -549,9 +536,41 @@ export function TeamDetailView({
           <div className="panel-heading">
             <div>
               <span className="small-kicker">TEAM ROSTER</span>
-              <h2>Members ({(team.members?.length || 0) + 1})</h2>
+              <h2>Approved members ({approvedMembers.length + 1})</h2>
             </div>
           </div>
+
+          {team.join_code && (
+            <div className="share-code-box">
+              <div>
+                <span className="small-kicker">TEAM JOIN CODE</span>
+                <div className="share-code-row">
+                  <code className="share-code-value">{team.join_code}</code>
+                  <button
+                    type="button"
+                    className="quiet-button note-btn"
+                    onClick={() => onCopyText(team.join_code, `Copied code ${team.join_code}`)}
+                  >
+                    <Copy size={13} /> Copy code
+                  </button>
+                  {isOwner && (
+                    <button
+                      type="button"
+                      className="quiet-button note-btn"
+                      disabled={codeRotating}
+                      onClick={handleRotate}
+                    >
+                      <RefreshCw size={13} /> {codeRotating ? 'Rotating…' : 'New code'}
+                    </button>
+                  )}
+                </div>
+                <small className="share-code-hint">
+                  Teammates enter this code under Join with code, then wait for the team admin to
+                  accept their request.
+                </small>
+              </div>
+            </div>
+          )}
 
           <div className="member-list">
             <div className="member-row">
@@ -559,13 +578,13 @@ export function TeamDetailView({
                 {(isOwner ? currentUserName : team.name || 'T').slice(0, 1).toUpperCase()}
               </span>
               <div>
-                <b>{isOwner ? `${currentUserName} (Owner)` : 'Team owner'}</b>
+                <b>{isOwner ? `${currentUserName} (Admin)` : 'Team admin'}</b>
                 <small>{isOwner ? session.user.email : team.owner_id}</small>
               </div>
-              <span className="role-pill">Owner</span>
+              <span className="role-pill">Admin</span>
             </div>
 
-            {(team.members || []).map((member) => {
+            {approvedMembers.map((member) => {
               const label = member.name || member.email.split('@')[0];
               return (
                 <div className="member-row" key={member.email}>
@@ -578,8 +597,8 @@ export function TeamDetailView({
                     </b>
                     <small>
                       {member.role === 'editor'
-                        ? 'Auto-access to edit notes & files in all team hackathons'
-                        : 'Viewer across all team hackathons'}
+                        ? 'Approved · edits notes & files across all team hackathons'
+                        : 'Approved · viewer across all team hackathons'}
                     </small>
                   </div>
                   {isOwner ? (
@@ -608,53 +627,13 @@ export function TeamDetailView({
                 </div>
               );
             })}
+            {!approvedMembers.length && (
+              <p className="no-members">
+                No accepted teammates yet. Share code <code>{team.join_code}</code> to let teammates
+                request access.
+              </p>
+            )}
           </div>
-
-          {isOwner && (
-            <form className="invite-form" onSubmit={submitMember}>
-              <div className="invite-from-banner">
-                <Mail size={14} />
-                <span>
-                  Add a member &amp; send automatic invite from <b>{session.user.email}</b>
-                </span>
-              </div>
-              <div className="invite-grid-two">
-                <label>
-                  Member name
-                  <input
-                    type="text"
-                    placeholder="e.g. Misari"
-                    value={memberName}
-                    onChange={(e) => setMemberName(e.target.value)}
-                  />
-                </label>
-                <label>
-                  Role
-                  <select
-                    value={memberRole}
-                    onChange={(e) => setMemberRole(e.target.value)}
-                  >
-                    <option value="editor">Editor</option>
-                    <option value="viewer">Viewer</option>
-                  </select>
-                </label>
-              </div>
-              <label>
-                Member email ID
-                <input
-                  type="email"
-                  required
-                  placeholder="teammate@example.com"
-                  value={memberEmail}
-                  onChange={(e) => setMemberEmail(e.target.value)}
-                />
-              </label>
-              <button className="main-button" disabled={memberBusy || !memberEmail.trim()}>
-                <UserPlus size={15} />{' '}
-                {memberBusy ? 'Adding & inviting…' : 'Add member & send invite'}
-              </button>
-            </form>
-          )}
         </section>
 
         <section className="files-panel">
@@ -734,25 +713,20 @@ export function TeamDetailView({
 export function CreateTeamModal({
   open,
   error,
-  sessionEmail,
   existingHackathons,
   saving,
   onClose,
   onSubmit,
 }) {
   const [teamName, setTeamName] = useState('');
-  const [memberRows, setMemberRows] = useState([{ name: '', email: '' }]);
   const [newHackRows, setNewHackRows] = useState([{ name: '', deadline: '', status: 'Upcoming' }]);
   const [selectedExistingIds, setSelectedExistingIds] = useState([]);
-  const [note, setNote] = useState('');
 
   useEffect(() => {
     if (open) {
       setTeamName('');
-      setMemberRows([{ name: '', email: '' }]);
       setNewHackRows([{ name: '', deadline: '', status: 'Upcoming' }]);
       setSelectedExistingIds([]);
-      setNote('');
     }
   }, [open]);
 
@@ -773,13 +747,6 @@ export function CreateTeamModal({
     if (!teamName.trim()) return;
     onSubmit({
       name: teamName.trim(),
-      members: memberRows
-        .filter((r) => r.email.trim() || r.name.trim())
-        .map((r) => ({
-          name: r.name.trim(),
-          email: r.email.trim(),
-          role: 'editor',
-        })),
       newHackathons: newHackRows
         .filter((r) => r.name.trim())
         .map((r) => ({
@@ -788,8 +755,6 @@ export function CreateTeamModal({
           status: r.status || 'Upcoming',
         })),
       existingHackathonIds: selectedExistingIds,
-      sendEmail: true,
-      message: note.trim(),
     });
   }
 
@@ -810,8 +775,8 @@ export function CreateTeamModal({
       >
         <div className="dialog-head">
           <div>
-            <span className="small-kicker">CREATE TEAM</span>
-            <h2 id="create-team-heading">Create a team &amp; send invitations</h2>
+            <span className="small-kicker">CREATE TEAM &amp; CODE</span>
+            <h2 id="create-team-heading">Create a team</h2>
           </div>
           <button
             type="button"
@@ -845,119 +810,63 @@ export function CreateTeamModal({
 
           <div className="team-subblock">
             <div className="team-subblock-head">
-              <b>2. Team members &amp; email IDs</b>
+              <b>2. Enter hackathons (optional — can add multiple)</b>
               <button
                 type="button"
                 className="quiet-button note-btn"
-                onClick={() => setMemberRows((rows) => [...rows, { name: '', email: '' }])}
+                onClick={() =>
+                  setNewHackRows((rows) => [
+                    ...rows,
+                    { name: '', deadline: '', status: 'Upcoming' },
+                  ])
+                }
               >
-                <Plus size={13} /> Add member
+                <Plus size={13} /> Add hackathon
               </button>
             </div>
             <div className="dynamic-rows">
-              {memberRows.map((row, idx) => (
-                <div className="dynamic-row" key={idx}>
+              {newHackRows.map((row, idx) => (
+                <div className="dynamic-row dynamic-row-hack" key={idx}>
                   <input
                     type="text"
-                    aria-label={`Member ${idx + 1} name`}
-                    placeholder={`Member ${idx + 1} name (e.g. Riddhi)`}
+                    aria-label={`Team hackathon ${idx + 1} name`}
+                    placeholder={`Hackathon ${idx + 1} name (optional)`}
                     value={row.name}
                     onChange={(e) =>
-                      setMemberRows((rows) =>
+                      setNewHackRows((rows) =>
                         rows.map((item, i) => (i === idx ? { ...item, name: e.target.value } : item))
                       )
                     }
                   />
-                  <input
-                    type="email"
-                    required={idx === 0 || Boolean(row.name.trim())}
-                    aria-label={`Member ${idx + 1} email`}
-                    placeholder="Email ID (e.g. teammate@gmail.com)"
-                    value={row.email}
+                  <select
+                    aria-label={`Team hackathon ${idx + 1} status`}
+                    value={row.status || 'Upcoming'}
                     onChange={(e) =>
-                      setMemberRows((rows) =>
+                      setNewHackRows((rows) =>
                         rows.map((item, i) =>
-                          i === idx ? { ...item, email: e.target.value } : item
+                          i === idx ? { ...item, status: e.target.value } : item
+                        )
+                      )
+                    }
+                  >
+                    {STATUS_OPTIONS.map((opt) => (
+                      <option key={opt} value={opt}>
+                        {opt}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="date"
+                    aria-label={`Team hackathon ${idx + 1} deadline`}
+                    value={row.deadline}
+                    onChange={(e) =>
+                      setNewHackRows((rows) =>
+                        rows.map((item, i) =>
+                          i === idx ? { ...item, deadline: e.target.value } : item
                         )
                       )
                     }
                   />
-                  {memberRows.length > 1 && (
-                    <button
-                      type="button"
-                      className="icon-button danger-icon"
-                      aria-label={`Remove member ${idx + 1}`}
-                      onClick={() =>
-                        setMemberRows((rows) => rows.filter((_, i) => i !== idx))
-                      }
-                    >
-                      <X size={15} />
-                    </button>
-                  )}
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <div className="team-subblock">
-              <div className="team-subblock-head">
-                <b>3. Enter hackathons (optional — can add multiple)</b>
-                <button
-                  type="button"
-                  className="quiet-button note-btn"
-                  onClick={() =>
-                    setNewHackRows((rows) => [
-                      ...rows,
-                      { name: '', deadline: '', status: 'Upcoming' },
-                    ])
-                  }
-                >
-                  <Plus size={13} /> Add hackathon
-                </button>
-              </div>
-              <div className="dynamic-rows">
-                {newHackRows.map((row, idx) => (
-                  <div className="dynamic-row dynamic-row-hack" key={idx}>
-                    <input
-                      type="text"
-                      aria-label={`Team hackathon ${idx + 1} name`}
-                      placeholder={`Hackathon ${idx + 1} name (optional)`}
-                      value={row.name}
-                      onChange={(e) =>
-                        setNewHackRows((rows) =>
-                          rows.map((item, i) => (i === idx ? { ...item, name: e.target.value } : item))
-                        )
-                      }
-                    />
-                    <select
-                      aria-label={`Team hackathon ${idx + 1} status`}
-                      value={row.status || 'Upcoming'}
-                      onChange={(e) =>
-                        setNewHackRows((rows) =>
-                          rows.map((item, i) =>
-                            i === idx ? { ...item, status: e.target.value } : item
-                          )
-                        )
-                      }
-                    >
-                      {STATUS_OPTIONS.map((opt) => (
-                        <option key={opt} value={opt}>
-                          {opt}
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      type="date"
-                      aria-label={`Team hackathon ${idx + 1} deadline`}
-                      value={row.deadline}
-                      onChange={(e) =>
-                        setNewHackRows((rows) =>
-                          rows.map((item, i) =>
-                            i === idx ? { ...item, deadline: e.target.value } : item
-                          )
-                        )
-                      }
-                    />
                   {newHackRows.length > 1 && (
                     <button
                       type="button"
@@ -990,20 +899,11 @@ export function CreateTeamModal({
             )}
           </div>
 
-          <label>
-            Welcome message (optional)
-            <input
-              type="text"
-              placeholder="Let's build together!"
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-            />
-          </label>
-
           <div className="invite-from-banner">
-            <Mail size={14} />
+            <KeyRound size={14} />
             <span>
-              Invitations are sent automatically once the team is created (from <b>{sessionEmail}</b>).
+              A unique team code (<code>TM-XXXXXX</code>) will be generated automatically. Teammates
+              join with that code, and you accept them as admin.
             </span>
           </div>
 
@@ -1017,7 +917,7 @@ export function CreateTeamModal({
               Cancel
             </button>
             <button className="main-button" disabled={saving || !teamName.trim()}>
-              <Send size={15} /> {saving ? 'Creating team…' : 'Create team & send invites'}
+              <Plus size={15} /> {saving ? 'Creating team…' : 'Create team & code'}
             </button>
           </div>
         </form>

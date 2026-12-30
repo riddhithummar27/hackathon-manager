@@ -6,7 +6,6 @@ import {
   handleTeamHackathonsPost,
   handleTeamMembersDelete,
   handleTeamMembersPatch,
-  handleTeamMembersPost,
   handleTeamPatch,
 } from '../_lib/teamHandlers.js';
 
@@ -26,7 +25,6 @@ export async function GET(request, context) {
 export async function POST(request, context) {
   try {
     const sub = getSubResource(request);
-    if (sub === 'members') return await handleTeamMembersPost(request, context);
     if (sub === 'hackathons') return await handleTeamHackathonsPost(request, context);
     return errorJson('Unsupported team action.', 400);
   } catch (err) {

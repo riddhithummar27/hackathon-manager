@@ -56,24 +56,24 @@ export function parseDeadline(value) {
 
 const JOIN_CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
-export function generateJoinCode() {
+export function generateJoinCode(prefix = 'HB') {
   const bytes = new Uint8Array(6);
   globalThis.crypto.getRandomValues(bytes);
   let suffix = '';
   for (let i = 0; i < 6; i += 1) {
     suffix += JOIN_CODE_CHARS[bytes[i] % JOIN_CODE_CHARS.length];
   }
-  return `HB-${suffix}`;
+  return `${prefix}-${suffix}`;
 }
 
-export function normalizeJoinCode(value) {
+export function normalizeJoinCode(value, prefix = 'HB') {
   const cleaned = String(value || '')
     .trim()
     .toUpperCase()
     .replace(/\s+/g, '');
   if (!cleaned) return '';
   if (/^[A-Z0-9]{6}$/.test(cleaned)) {
-    return `HB-${cleaned}`;
+    return `${prefix}-${cleaned}`;
   }
   return cleaned;
 }

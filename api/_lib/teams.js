@@ -1,41 +1,7 @@
-import { buildInviteEmailPayload, deliverInviteEmail, EMAIL_RE } from './email.js';
 import { createHackathonRecord } from './hackathons.js';
-import { errorJson, getUserDisplayName, mapSupabaseError, normalizeMilestones } from './supabase.js';
+import { errorJson, mapSupabaseError, normalizeHackathonStatus, normalizeMilestones } from './supabase.js';
 
 export const TEAM_ROLES = new Set(['editor', 'viewer']);
-
-export function parseSubmittedMembers(rawMembers, ownerEmail) {
-  const seen = new Set();
-  const ownerLower = (ownerEmail || '').toLowerCase();
-  const parsed = [];
-
-  for (const entry of Array.isArray(rawMembers) ? rawMembers : []) {
-    const email = String(entry?.email || '')
-      .trim()
-      .toLowerCase();
-    const name = String(entry?.name || '').trim();
-    const role = String(entry?.role || 'editor').toLowerCase();
-
-    if (!email && !name) continue;
-    if (!EMAIL_RE.test(email)) {
-      return { errorResponse: errorJson(`Invalid member email: "${entry?.email || ''}".`, 400) };
-    }
-    if (!TEAM_ROLES.has(role)) {
-      return { errorResponse: errorJson('Member role must be either "editor" or "viewer".', 400) };
-    }
-    if (ownerLower && email === ownerLower) continue;
-    if (seen.has(email)) continue;
-
-    seen.add(email);
-    parsed.push({
-      email,
-      name: name || email.split('@')[0],
-      role,
-    });
-  }
-
-  return { members: parsed };
-}
 
 export async function addHackathonsToTeam(supabase, user, teamId, { newHackathons, existingHackathonIds }) {
   const addedHackathons = [];
@@ -86,64 +52,6 @@ export async function addHackathonsToTeam(supabase, user, teamId, { newHackathon
   return { addedHackathons, linkedIds: uniqueIds };
 }
 
-export async function sendTeamMemberInvites({
-  members,
-  teamName,
-  hackathons = [],
-  user,
-  note = '',
-  appUrl,
-  sendEmail = true,
-}) {
-  if (!members.length) {
-    return { emailDeliveries: [], batchGmailUrl: '', batchMailtoUrl: '', batchInviteText: '' };
-  }
-
-  const inviterEmail = (user.email || '').toLowerCase();
-  const inviterName = getUserDisplayName(user);
-  const extraLines = hackathons.length
-    ? [`Hackathons entered (${hackathons.length}): ${hackathons.map((h) => h.name).join(', ')}`]
-    : [];
-
-  const emailDeliveries = await Promise.all(
-    members.map((member) =>
-      deliverInviteEmail({
-        toEmail: member.email,
-        teammateName: member.name,
-        inviterName,
-        inviterEmail,
-        kind: 'team',
-        targetName: teamName,
-        role: member.role,
-        note,
-        extraLines,
-        appUrl,
-        sendEmail,
-      })
-    )
-  );
-
-  const batchPayload = buildInviteEmailPayload({
-    toEmails: members.map((m) => m.email),
-    teammateName: '',
-    inviterName,
-    inviterEmail,
-    kind: 'team',
-    targetName: teamName,
-    role: 'editor',
-    note,
-    extraLines,
-    appUrl,
-  });
-
-  return {
-    emailDeliveries,
-    batchGmailUrl: batchPayload.gmailComposeUrl,
-    batchMailtoUrl: batchPayload.mailtoUrl,
-    batchInviteText: batchPayload.text,
-  };
-}
-
 export async function enrichTeamsList(supabase, user, rawTeams) {
   const teams = rawTeams || [];
   if (!teams.length) return [];
@@ -154,7 +62,7 @@ export async function enrichTeamsList(supabase, user, rawTeams) {
   const [{ data: allMembers }, { data: allLinks }] = await Promise.all([
     supabase
       .from('team_members')
-      .select('team_id,email,name,role,invited_by_email,created_at')
+      .select('team_id,email,name,role,status,invited_by_email,created_at')
       .in('team_id', teamIds)
       .order('created_at'),
     supabase
@@ -167,7 +75,7 @@ export async function enrichTeamsList(supabase, user, rawTeams) {
   const membersByTeam = new Map();
   for (const m of allMembers || []) {
     const list = membersByTeam.get(m.team_id) || [];
-    list.push(m);
+    list.push({ ...m, status: m.status || 'approved' });
     membersByTeam.set(m.team_id, list);
   }
 
@@ -177,6 +85,7 @@ export async function enrichTeamsList(supabase, user, rawTeams) {
     const list = hackathonsByTeam.get(link.team_id) || [];
     list.push({
       ...link.hackathons,
+      status: normalizeHackathonStatus(link.hackathons.status),
       milestones: normalizeMilestones(link.hackathons.milestones),
     });
     hackathonsByTeam.set(link.team_id, list);
@@ -184,7 +93,9 @@ export async function enrichTeamsList(supabase, user, rawTeams) {
 
   return teams.map((team) => {
     const teamMembers = membersByTeam.get(team.id) || [];
-    const myMembership = teamMembers.find((m) => m.email === userEmail);
+    const myMembership = teamMembers.find(
+      (m) => m.email === userEmail && m.status === 'approved'
+    );
     return {
       ...team,
       access_role: team.owner_id === user.id ? 'owner' : myMembership?.role || 'viewer',

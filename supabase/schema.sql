@@ -823,3 +823,447 @@ alter table public.hackathons
 alter table public.hackathons
   add constraint hackathons_status_check
   check (status in ('Upcoming', 'Going on', 'Past'));
+
+-- Code-only joining with admin approval (remove email invite requirement).
+create or replace function public.generate_team_join_code()
+returns text
+language plpgsql
+volatile
+security definer
+set search_path = public
+as $$
+declare
+  chars constant text := 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+  candidate text;
+  i integer;
+  attempt integer;
+begin
+  for attempt in 1..30 loop
+    candidate := 'TM-';
+    for i in 1..6 loop
+      candidate := candidate || substr(chars, 1 + floor(random() * length(chars))::int, 1);
+    end loop;
+    if not exists (
+      select 1 from public.teams t where upper(t.join_code) = candidate
+    ) then
+      return candidate;
+    end if;
+  end loop;
+  raise exception 'Could not generate a unique team join code.';
+end;
+$$;
+
+alter table public.teams
+  add column if not exists join_code text;
+
+update public.teams
+set join_code = public.generate_team_join_code()
+where join_code is null or trim(join_code) = '';
+
+alter table public.teams
+  alter column join_code set default public.generate_team_join_code();
+
+alter table public.teams
+  alter column join_code set not null;
+
+create unique index if not exists teams_join_code_unique
+  on public.teams (upper(join_code));
+
+alter table public.hackathon_members
+  add column if not exists status text not null default 'approved';
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+    where conrelid = 'public.hackathon_members'::regclass
+      and conname = 'hackathon_members_status_check'
+  ) then
+    alter table public.hackathon_members
+      add constraint hackathon_members_status_check check (status in ('pending', 'approved'));
+  end if;
+end $$;
+
+alter table public.team_members
+  add column if not exists status text not null default 'approved';
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+    where conrelid = 'public.team_members'::regclass
+      and conname = 'team_members_status_check'
+  ) then
+    alter table public.team_members
+      add constraint team_members_status_check check (status in ('pending', 'approved'));
+  end if;
+end $$;
+
+create or replace function public.is_team_member(target_team_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.teams t
+    where t.id = target_team_id
+      and (
+        t.owner_id = (select auth.uid())
+        or exists (
+          select 1 from public.team_members tm
+          where tm.team_id = t.id
+            and tm.status = 'approved'
+            and tm.email = lower(coalesce((select auth.jwt()->>'email'), ''))
+        )
+      )
+  );
+$$;
+
+create or replace function public.can_edit_team(target_team_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.teams t
+    where t.id = target_team_id
+      and (
+        t.owner_id = (select auth.uid())
+        or exists (
+          select 1 from public.team_members tm
+          where tm.team_id = t.id
+            and tm.status = 'approved'
+            and tm.email = lower(coalesce((select auth.jwt()->>'email'), ''))
+            and tm.role = 'editor'
+        )
+      )
+  );
+$$;
+
+create or replace function public.is_hackathon_member(target_hackathon_id text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.hackathons h
+    where h.id = target_hackathon_id
+      and (
+        h.user_id = (select auth.uid())
+        or exists (
+          select 1 from public.hackathon_members m
+          where m.hackathon_id = h.id
+            and m.status = 'approved'
+            and m.email = lower(coalesce((select auth.jwt()->>'email'), ''))
+        )
+        or exists (
+          select 1
+          from public.team_hackathons th
+          join public.team_members tm on tm.team_id = th.team_id
+          where th.hackathon_id = h.id
+            and tm.status = 'approved'
+            and tm.email = lower(coalesce((select auth.jwt()->>'email'), ''))
+        )
+      )
+  );
+$$;
+
+create or replace function public.can_edit_hackathon(target_hackathon_id text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.hackathons h
+    where h.id = target_hackathon_id
+      and (
+        h.user_id = (select auth.uid())
+        or exists (
+          select 1 from public.hackathon_members m
+          where m.hackathon_id = h.id
+            and m.status = 'approved'
+            and m.email = lower(coalesce((select auth.jwt()->>'email'), ''))
+            and m.role = 'editor'
+        )
+        or exists (
+          select 1
+          from public.team_hackathons th
+          join public.team_members tm on tm.team_id = th.team_id
+          where th.hackathon_id = h.id
+            and tm.status = 'approved'
+            and tm.email = lower(coalesce((select auth.jwt()->>'email'), ''))
+            and tm.role = 'editor'
+        )
+      )
+  );
+$$;
+
+drop policy if exists "hackathon_members_select_member" on public.hackathon_members;
+create policy "hackathon_members_select_member"
+  on public.hackathon_members for select to authenticated
+  using (
+    public.is_hackathon_owner(hackathon_id)
+    or (status = 'approved' and public.is_hackathon_member(hackathon_id))
+  );
+
+drop policy if exists "team_members_select_member" on public.team_members;
+create policy "team_members_select_member"
+  on public.team_members for select to authenticated
+  using (
+    public.is_team_owner(team_id)
+    or (status = 'approved' and public.is_team_member(team_id))
+  );
+
+create or replace function public.join_hackathon_by_code(invite_code text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := (select auth.uid());
+  v_jwt jsonb := (select auth.jwt());
+  v_email text;
+  v_meta jsonb;
+  v_name text;
+  v_normalized text;
+  v_hackathon record;
+  v_existing record;
+begin
+  if v_uid is null then
+    raise exception 'Authentication required.';
+  end if;
+
+  v_email := lower(trim(coalesce(v_jwt->>'email', '')));
+  if v_email = '' then
+    raise exception 'Your account needs an email address to join a hackathon.';
+  end if;
+
+  v_meta := coalesce(v_jwt->'user_metadata', '{}'::jsonb);
+  v_name := coalesce(
+    nullif(trim(v_meta->>'full_name'), ''),
+    nullif(trim(v_meta->>'name'), ''),
+    nullif(trim(v_meta->>'user_name'), ''),
+    split_part(v_email, '@', 1),
+    'Member'
+  );
+
+  v_normalized := regexp_replace(upper(trim(coalesce(invite_code, ''))), '\s+', '', 'g');
+  if v_normalized ~ '^[A-Z0-9]{6}$' then
+    v_normalized := 'HB-' || v_normalized;
+  end if;
+
+  if v_normalized = '' then
+    raise exception 'Please enter a hackathon code.';
+  end if;
+
+  select h.id, h.name, h.user_id
+  into v_hackathon
+  from public.hackathons h
+  where upper(h.join_code) = v_normalized
+  limit 1;
+
+  if not found then
+    raise exception 'Invalid hackathon code. Check the code and try again.';
+  end if;
+
+  if v_hackathon.user_id = v_uid then
+    return jsonb_build_object(
+      'kind', 'hackathon',
+      'hackathon_id', v_hackathon.id,
+      'name', v_hackathon.name,
+      'role', 'owner',
+      'status', 'approved',
+      'already_member', true
+    );
+  end if;
+
+  select m.role, m.status
+  into v_existing
+  from public.hackathon_members m
+  where m.hackathon_id = v_hackathon.id
+    and m.email = v_email
+  limit 1;
+
+  if found then
+    return jsonb_build_object(
+      'kind', 'hackathon',
+      'hackathon_id', v_hackathon.id,
+      'name', v_hackathon.name,
+      'role', v_existing.role,
+      'status', v_existing.status,
+      'already_member', true
+    );
+  end if;
+
+  insert into public.hackathon_members (
+    hackathon_id,
+    email,
+    name,
+    role,
+    status,
+    invited_by,
+    invited_by_email
+  )
+  values (
+    v_hackathon.id,
+    v_email,
+    v_name,
+    'editor',
+    'pending',
+    v_hackathon.user_id,
+    'join-code'
+  )
+  on conflict (hackathon_id, email) do nothing;
+
+  insert into public.hackathon_activity (
+    hackathon_id,
+    actor_id,
+    actor_email,
+    action,
+    summary
+  )
+  values (
+    v_hackathon.id,
+    v_uid,
+    v_email,
+    'member.requested_join',
+    v_name || ' requested to join via hackathon code'
+  );
+
+  return jsonb_build_object(
+    'kind', 'hackathon',
+    'hackathon_id', v_hackathon.id,
+    'name', v_hackathon.name,
+    'role', 'editor',
+    'status', 'pending',
+    'already_member', false
+  );
+end;
+$$;
+
+create or replace function public.join_team_by_code(invite_code text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := (select auth.uid());
+  v_jwt jsonb := (select auth.jwt());
+  v_email text;
+  v_meta jsonb;
+  v_name text;
+  v_normalized text;
+  v_team record;
+  v_existing record;
+begin
+  if v_uid is null then
+    raise exception 'Authentication required.';
+  end if;
+
+  v_email := lower(trim(coalesce(v_jwt->>'email', '')));
+  if v_email = '' then
+    raise exception 'Your account needs an email address to join a team.';
+  end if;
+
+  v_meta := coalesce(v_jwt->'user_metadata', '{}'::jsonb);
+  v_name := coalesce(
+    nullif(trim(v_meta->>'full_name'), ''),
+    nullif(trim(v_meta->>'name'), ''),
+    nullif(trim(v_meta->>'user_name'), ''),
+    split_part(v_email, '@', 1),
+    'Member'
+  );
+
+  v_normalized := regexp_replace(upper(trim(coalesce(invite_code, ''))), '\s+', '', 'g');
+  if v_normalized ~ '^[A-Z0-9]{6}$' then
+    v_normalized := 'TM-' || v_normalized;
+  end if;
+
+  if v_normalized = '' then
+    raise exception 'Please enter a team code.';
+  end if;
+
+  select t.id, t.name, t.owner_id
+  into v_team
+  from public.teams t
+  where upper(t.join_code) = v_normalized
+  limit 1;
+
+  if not found then
+    raise exception 'Invalid team code. Check the code and try again.';
+  end if;
+
+  if v_team.owner_id = v_uid then
+    return jsonb_build_object(
+      'kind', 'team',
+      'team_id', v_team.id,
+      'name', v_team.name,
+      'role', 'owner',
+      'status', 'approved',
+      'already_member', true
+    );
+  end if;
+
+  select tm.role, tm.status
+  into v_existing
+  from public.team_members tm
+  where tm.team_id = v_team.id
+    and tm.email = v_email
+  limit 1;
+
+  if found then
+    return jsonb_build_object(
+      'kind', 'team',
+      'team_id', v_team.id,
+      'name', v_team.name,
+      'role', v_existing.role,
+      'status', v_existing.status,
+      'already_member', true
+    );
+  end if;
+
+  insert into public.team_members (
+    team_id,
+    email,
+    name,
+    role,
+    status,
+    invited_by,
+    invited_by_email
+  )
+  values (
+    v_team.id,
+    v_email,
+    v_name,
+    'editor',
+    'pending',
+    v_team.owner_id,
+    'join-code'
+  )
+  on conflict (team_id, email) do nothing;
+
+  return jsonb_build_object(
+    'kind', 'team',
+    'team_id', v_team.id,
+    'name', v_team.name,
+    'role', 'editor',
+    'status', 'pending',
+    'already_member', false
+  );
+end;
+$$;
+
+revoke all on function public.join_hackathon_by_code(text) from public, anon;
+grant execute on function public.join_hackathon_by_code(text) to authenticated;
+revoke all on function public.join_team_by_code(text) from public, anon;
+grant execute on function public.join_team_by_code(text) to authenticated;

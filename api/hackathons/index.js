@@ -38,6 +38,7 @@ export async function GET(request) {
               .from('hackathon_members')
               .select('hackathon_id,role')
               .eq('email', userEmail)
+              .eq('status', 'approved')
           : Promise.resolve({ data: [] }),
         supabase
           .from('team_hackathons')
@@ -58,7 +59,8 @@ export async function GET(request) {
           .from('team_members')
           .select('team_id,role')
           .in('team_id', linkedTeamIds)
-          .eq('email', userEmail);
+          .eq('email', userEmail)
+          .eq('status', 'approved');
         for (const tm of teamMemberships || []) {
           teamRoleMap.set(tm.team_id, tm.role);
         }
