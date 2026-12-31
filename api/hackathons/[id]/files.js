@@ -10,9 +10,24 @@ import {
 } from '../../_lib/supabase.js';
 
 function safeFilename(name) {
-  return String(name || 'file')
-    .replace(/[\\/?#%:*|"<>]/g, '_')
-    .replace(/\s+/g, '_');
+  const raw = String(name || 'file').trim();
+  const dotIdx = raw.lastIndexOf('.');
+  const hasExt = dotIdx > 0 && dotIdx < raw.length - 1;
+  const rawStem = hasExt ? raw.slice(0, dotIdx) : raw;
+  const rawExt = hasExt ? raw.slice(dotIdx + 1) : '';
+
+  const cleanPart = (part) =>
+    part
+      .normalize('NFKD')
+      .replace(/[\u2012-\u2015]/g, '-')
+      .replace(/[^\x00-\x7F]/g, '')
+      .replace(/[^a-zA-Z0-9._-]+/g, '_')
+      .replace(/_+/g, '_')
+      .replace(/^[_.-]+|[_.-]+$/g, '');
+
+  const stem = cleanPart(rawStem).slice(0, 90) || 'file';
+  const ext = cleanPart(rawExt).replace(/[^a-zA-Z0-9]/g, '').slice(0, 16);
+  return ext ? `${stem}.${ext}` : stem;
 }
 
 export async function GET(request, context) {
