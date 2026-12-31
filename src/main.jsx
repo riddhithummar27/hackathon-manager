@@ -2318,7 +2318,6 @@ function App() {
       <CreateTeamModal
         open={createTeamOpen}
         error={error}
-        existingHackathons={workspaces}
         saving={createTeamSaving}
         onClose={() => setCreateTeamOpen(false)}
         onSubmit={handleCreateTeam}

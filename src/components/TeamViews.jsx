@@ -713,34 +713,21 @@ export function TeamDetailView({
 export function CreateTeamModal({
   open,
   error,
-  existingHackathons,
   saving,
   onClose,
   onSubmit,
 }) {
   const [teamName, setTeamName] = useState('');
   const [newHackRows, setNewHackRows] = useState([{ name: '', deadline: '', status: 'Upcoming' }]);
-  const [selectedExistingIds, setSelectedExistingIds] = useState([]);
 
   useEffect(() => {
     if (open) {
       setTeamName('');
       setNewHackRows([{ name: '', deadline: '', status: 'Upcoming' }]);
-      setSelectedExistingIds([]);
     }
   }, [open]);
 
   if (!open) return null;
-
-  const editableExisting = (existingHackathons || []).filter(
-    (h) => h.access_role === 'owner' || h.access_role === 'editor'
-  );
-
-  function toggleExisting(id) {
-    setSelectedExistingIds((prev) =>
-      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
-    );
-  }
 
   function handleFormSubmit(e) {
     e.preventDefault();
@@ -754,7 +741,6 @@ export function CreateTeamModal({
           deadline: r.deadline || null,
           status: r.status || 'Upcoming',
         })),
-      existingHackathonIds: selectedExistingIds,
     });
   }
 
@@ -882,21 +868,6 @@ export function CreateTeamModal({
                 </div>
               ))}
             </div>
-
-            {editableExisting.length > 0 && (
-              <div className="existing-hack-checks">
-                {editableExisting.map((h) => (
-                  <label className="existing-hack-option" key={h.id}>
-                    <input
-                      type="checkbox"
-                      checked={selectedExistingIds.includes(h.id)}
-                      onChange={() => toggleExisting(h.id)}
-                    />
-                    <span>{h.name}</span>
-                  </label>
-                ))}
-              </div>
-            )}
           </div>
 
           <div className="invite-from-banner">
