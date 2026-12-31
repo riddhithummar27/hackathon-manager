@@ -212,6 +212,11 @@ export async function getTeams() {
   return data.teams || [];
 }
 
+export async function getPendingJoinRequests() {
+  const data = await apiFetch('/api/teams?sub=requests');
+  return data.requests || [];
+}
+
 export async function createTeam(payload) {
   return apiFetch('/api/teams', {
     method: 'POST',

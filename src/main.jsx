@@ -46,6 +46,7 @@ import {
   getFolders,
   getHackathons,
   getNotes,
+  getPendingJoinRequests,
   getTeams,
   getWorkspaceFiles,
   joinHackathonByCode,
@@ -61,7 +62,12 @@ import {
   updateTeamMemberRole,
   uploadWorkspaceFile,
 } from './lib/api';
-import { CreateTeamModal, TeamDetailView, TeamsOverviewView } from './components/TeamViews';
+import {
+  AdminRequestsView,
+  CreateTeamModal,
+  TeamDetailView,
+  TeamsOverviewView,
+} from './components/TeamViews';
 import AuthPage from './pages/AuthPage';
 import './style.css';
 import './simple.css';
@@ -160,6 +166,9 @@ function getAppRoute() {
   if (/^\/teams\/?$/i.test(path)) {
     return { view: 'teams', id: '' };
   }
+  if (/^\/requests\/?$/i.test(path)) {
+    return { view: 'requests', id: '' };
+  }
   return { view: 'overview', id: '' };
 }
 
@@ -169,6 +178,8 @@ function App() {
   const [recoveryMode, setRecoveryMode] = useState(false);
   const [workspaces, setWorkspaces] = useState([]);
   const [teams, setTeams] = useState([]);
+  const [pendingRequests, setPendingRequests] = useState([]);
+  const [requestsRefreshing, setRequestsRefreshing] = useState(false);
   const [workspacesLoaded, setWorkspacesLoaded] = useState(false);
   const [route, setRoute] = useState(getAppRoute);
   const activeId = route.view === 'hackathon' ? route.id : '';
@@ -279,6 +290,8 @@ function App() {
         target = `/teams/${encodeURIComponent(route.id)}`;
       } else if (route.view === 'teams') {
         target = '/teams';
+      } else if (route.view === 'requests') {
+        target = '/requests';
       }
       window.history.replaceState({}, '', target);
     } else if ((!session || recoveryMode) && !isAuth && !hasAuthCallback) {
@@ -290,16 +303,22 @@ function App() {
     if (!session?.user) {
       setWorkspaces([]);
       setTeams([]);
+      setPendingRequests([]);
       setWorkspacesLoaded(false);
       return;
     }
     let alive = true;
     setWorkspacesLoaded(false);
-    Promise.all([getHackathons(), getTeams().catch(() => [])])
-      .then(([rows, teamRows]) => {
+    Promise.all([
+      getHackathons(),
+      getTeams().catch(() => []),
+      getPendingJoinRequests().catch(() => []),
+    ])
+      .then(([rows, teamRows, reqRows]) => {
         if (!alive) return;
         setWorkspaces(rows);
         setTeams(teamRows);
+        setPendingRequests(reqRows);
         setWorkspacesLoaded(true);
       })
       .catch((e) => {
@@ -312,9 +331,26 @@ function App() {
   }, [session]);
 
   async function refreshAllData() {
-    const [rows, teamRows] = await Promise.all([getHackathons(), getTeams().catch(() => [])]);
+    const [rows, teamRows, reqRows] = await Promise.all([
+      getHackathons(),
+      getTeams().catch(() => []),
+      getPendingJoinRequests().catch(() => []),
+    ]);
     setWorkspaces(rows);
     setTeams(teamRows);
+    setPendingRequests(reqRows);
+  }
+
+  async function refreshRequestsOnly() {
+    setRequestsRefreshing(true);
+    try {
+      const reqRows = await getPendingJoinRequests();
+      setPendingRequests(reqRows);
+    } catch (e) {
+      setError(`Could not load join requests: ${e.message}`);
+    } finally {
+      setRequestsRefreshing(false);
+    }
   }
 
   function navigateTo(nextRoute, path) {
@@ -338,6 +374,11 @@ function App() {
 
   function openAllTeams() {
     navigateTo({ view: 'teams', id: '' }, '/teams');
+  }
+
+  function openJoinRequests() {
+    navigateTo({ view: 'requests', id: '' }, '/requests');
+    refreshRequestsOnly();
   }
 
   function openTeam(id) {
@@ -789,6 +830,9 @@ function App() {
       setMembers((rows) =>
         rows.map((member) => (member.email === email ? updated : member))
       );
+      setPendingRequests((rows) =>
+        rows.filter((r) => !(r.kind === 'hackathon' && r.targetId === current.id && r.requesterEmail === email))
+      );
       setMessage(`Accepted ${updated.name || email} (${updated.role})`);
       touchLastEdited(current.id);
     } catch (e) {
@@ -817,6 +861,9 @@ function App() {
     try {
       await removeCollaborator(current.id, email);
       setMembers((rows) => rows.filter((member) => member.email !== email));
+      setPendingRequests((rows) =>
+        rows.filter((r) => !(r.kind === 'hackathon' && r.targetId === current.id && r.requesterEmail === email))
+      );
       setMessage(`Removed ${email}`);
       touchLastEdited(current.id);
     } catch (e) {
@@ -909,6 +956,9 @@ function App() {
             : t
         )
       );
+      setPendingRequests((rows) =>
+        rows.filter((r) => !(r.kind === 'team' && r.targetId === teamId && r.requesterEmail === email))
+      );
       setMessage(`Accepted ${updated.name || email} (${updated.role})`);
     } catch (err) {
       setError(err.message);
@@ -946,7 +996,40 @@ function App() {
             : t
         )
       );
+      setPendingRequests((rows) =>
+        rows.filter((r) => !(r.kind === 'team' && r.targetId === teamId && r.requesterEmail === email))
+      );
       setMessage(`Removed ${email} from team`);
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  async function acceptInboxRequest(req, role = 'editor') {
+    setError('');
+    try {
+      if (req.kind === 'team') {
+        await approveTeamMember(req.targetId, req.requesterEmail, role);
+      } else {
+        await approveCollaborator(req.targetId, req.requesterEmail, role);
+      }
+      await refreshAllData();
+      setMessage(`Accepted ${req.requesterName || req.requesterEmail} (${role})`);
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  async function declineInboxRequest(req) {
+    setError('');
+    try {
+      if (req.kind === 'team') {
+        await removeTeamMember(req.targetId, req.requesterEmail);
+      } else {
+        await removeCollaborator(req.targetId, req.requesterEmail);
+      }
+      await refreshAllData();
+      setMessage(`Declined request from ${req.requesterName || req.requesterEmail}`);
     } catch (err) {
       setError(err.message);
     }
@@ -1070,6 +1153,19 @@ function App() {
             <span className="workspace-item-name">All hackathons</span>
             <span className="nav-badge">{workspaces.length}</span>
           </button>
+          <button
+            type="button"
+            className={`workspace-item requests-nav-item ${
+              route.view === 'requests' ? 'selected' : ''
+            } ${pendingRequests.length > 0 ? 'has-pending' : ''}`}
+            onClick={openJoinRequests}
+          >
+            <UserCheck size={15} />
+            <span className="workspace-item-name">Join requests</span>
+            <span className={`nav-badge ${pendingRequests.length > 0 ? 'is-pending' : ''}`}>
+              {pendingRequests.length}
+            </span>
+          </button>
           <nav className="workspace-list" aria-label="Your hackathons">
             {workspaces.map((item) => (
               <button
@@ -1144,6 +1240,16 @@ function App() {
               <span className="small-kicker">LOADING WORKSPACES</span>
               <h1>Loading your hackathons…</h1>
             </div>
+          ) : route.view === 'requests' ? (
+            <AdminRequestsView
+              requests={pendingRequests}
+              refreshing={requestsRefreshing}
+              onRefresh={refreshRequestsOnly}
+              onAccept={acceptInboxRequest}
+              onDecline={declineInboxRequest}
+              onOpenTeam={openTeam}
+              onOpenHackathon={openHackathon}
+            />
           ) : route.view === 'teams' ? (
             <TeamsOverviewView
               teams={teams}

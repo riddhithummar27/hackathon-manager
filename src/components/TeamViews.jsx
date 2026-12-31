@@ -896,3 +896,169 @@ export function CreateTeamModal({
     </div>
   );
 }
+
+export function AdminRequestsView({
+  requests,
+  refreshing,
+  onRefresh,
+  onAccept,
+  onDecline,
+  onOpenTeam,
+  onOpenHackathon,
+}) {
+  const [rolesByKey, setRolesByKey] = useState({});
+  const [busyKey, setBusyKey] = useState('');
+
+  async function handleAccept(req) {
+    setBusyKey(req.key);
+    await onAccept(req, rolesByKey[req.key] || req.role || 'editor');
+    setBusyKey('');
+  }
+
+  async function handleDecline(req) {
+    setBusyKey(req.key);
+    await onDecline(req);
+    setBusyKey('');
+  }
+
+  return (
+    <div className="overview-page">
+      <div className="overview-header">
+        <div>
+          <span className="small-kicker">ADMIN APPROVALS</span>
+          <h1>
+            Join requests <span className="overview-count">{requests.length}</span>
+          </h1>
+          <p>
+            Review every teammate requesting access with your hackathon or team code, see which
+            team and hackathon they belong to, and accept or decline here.
+          </p>
+        </div>
+        <div className="overview-actions">
+          <button
+            type="button"
+            className="quiet-button"
+            disabled={refreshing}
+            onClick={onRefresh}
+          >
+            <RefreshCw size={15} /> {refreshing ? 'Refreshing…' : 'Refresh'}
+          </button>
+        </div>
+      </div>
+
+      {!requests.length ? (
+        <div className="welcome-card">
+          <span className="small-kicker">NO PENDING REQUESTS</span>
+          <h1>All caught up.</h1>
+          <p>
+            When a teammate enters one of your hackathon (<code>HB-...</code>) or team (
+            <code>TM-...</code>) codes under Join with code, their request will show up here for
+            approval.
+          </p>
+        </div>
+      ) : (
+        <div className="requests-inbox-list">
+          {requests.map((req) => {
+            const label = req.requesterName || req.requesterEmail.split('@')[0];
+            const selectedRole = rolesByKey[req.key] || req.role || 'editor';
+            const isBusy = busyKey === req.key;
+            return (
+              <article className="request-inbox-card" key={req.key}>
+                <div className="request-inbox-main">
+                  <div className="request-requester-row">
+                    <span className={`member-avatar ${getTone(label)}`}>
+                      {label.slice(0, 1).toUpperCase()}
+                    </span>
+                    <div>
+                      <b>
+                        {label}{' '}
+                        <span className="member-email-inline">({req.requesterEmail})</span>
+                      </b>
+                      <small>
+                        Requested{' '}
+                        {req.createdAt
+                          ? new Date(req.createdAt).toLocaleString(undefined, {
+                              month: 'short',
+                              day: 'numeric',
+                              hour: 'numeric',
+                              minute: '2-digit',
+                            })
+                          : 'recently'}
+                      </small>
+                    </div>
+                    <span className="role-pill">
+                      {req.kind === 'team' ? 'Team request' : 'Hackathon request'}
+                    </span>
+                    {req.joinCode && <span className="overview-code-chip">{req.joinCode}</span>}
+                  </div>
+
+                  <div className="request-meta-grid">
+                    <div className="request-meta-item">
+                      <span className="request-meta-label">Team name</span>
+                      {req.teamId && req.teamName ? (
+                        <button
+                          type="button"
+                          className="request-meta-link"
+                          onClick={() => onOpenTeam(req.teamId)}
+                        >
+                          <Users size={13} /> {req.teamName}
+                        </button>
+                      ) : (
+                        <span className="request-meta-muted">No team linked</span>
+                      )}
+                    </div>
+                    <div className="request-meta-item">
+                      <span className="request-meta-label">Hackathon name</span>
+                      {req.hackathonId && req.hackathonName ? (
+                        <button
+                          type="button"
+                          className="request-meta-link"
+                          onClick={() => onOpenHackathon(req.hackathonId)}
+                        >
+                          <Layers size={13} /> {req.hackathonName}
+                        </button>
+                      ) : (
+                        <span className="request-meta-muted">No hackathons yet</span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="request-inbox-actions">
+                  <select
+                    className="role-select"
+                    aria-label={`Role for ${req.requesterEmail}`}
+                    value={selectedRole}
+                    disabled={isBusy}
+                    onChange={(e) =>
+                      setRolesByKey((prev) => ({ ...prev, [req.key]: e.target.value }))
+                    }
+                  >
+                    <option value="editor">editor</option>
+                    <option value="viewer">viewer</option>
+                  </select>
+                  <button
+                    type="button"
+                    className="main-button note-btn"
+                    disabled={isBusy}
+                    onClick={() => handleAccept(req)}
+                  >
+                    <Check size={14} /> Accept
+                  </button>
+                  <button
+                    type="button"
+                    className="quiet-button note-btn danger-btn"
+                    disabled={isBusy}
+                    onClick={() => handleDecline(req)}
+                  >
+                    <X size={14} /> Decline
+                  </button>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

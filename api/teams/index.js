@@ -1,3 +1,4 @@
+import { getPendingAdminRequests } from '../_lib/requests.js';
 import {
   errorJson,
   generateJoinCode,
@@ -14,6 +15,12 @@ export async function GET(request) {
   const { supabase, user } = auth;
 
   try {
+    const sub = new URL(request.url).searchParams.get('sub') || '';
+    if (sub === 'requests') {
+      const requests = await getPendingAdminRequests(supabase, user);
+      return json({ requests });
+    }
+
     const { data, error } = await supabase
       .from('teams')
       .select('*')
